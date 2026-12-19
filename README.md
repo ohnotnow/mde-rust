@@ -18,11 +18,28 @@ So far it has only been built and run on macOS.
 
 ## Prerequisites
 
-- macOS 15 or later
+macOS 15 or later. The downloadable app is built for Apple silicon Macs only.
+
+To build it yourself you also need:
+
 - Rust and Cargo. It was developed with 1.100.1 and older versions have not been tried.
 - Xcode. The machine it was built on has the full Xcode installed. Whether the Command Line Tools alone are enough has not been tried.
 
 ## Getting started
+
+### Download the app
+
+The app is not signed with an Apple developer account, so macOS is suspicious of a copy downloaded in a browser. A copy downloaded in Terminal is not marked that way and opens normally:
+
+```sh
+curl -L -o /tmp/MDERust.zip https://github.com/ohnotnow/mde-rust/releases/latest/download/MDERust-macos-arm64.zip
+ditto -x -k /tmp/MDERust.zip /Applications
+open /Applications/MDERust.app
+```
+
+If you download the zip from the [releases page](https://github.com/ohnotnow/mde-rust/releases) in a browser instead, macOS refuses to open the app the first time and offers to move it to the Bin. Choose Done, then open System Settings, go to Privacy & Security, scroll to the bottom and press Open Anyway. It only asks once.
+
+### Build it yourself
 
 ```sh
 git clone https://github.com/ohnotnow/mde-rust.git
