@@ -9,7 +9,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::{
     MarkdownExtensions, RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle,
 };
-use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,9 @@ const KNOWN_EDITORS: [&str; 9] = [
 ];
 // Find stops counting here: past this, more highlights only slow the window down.
 const MAX_MATCHES: usize = 1000;
+// The themes built into the app: University of Glasgow colours, light and dark.
+const BUNDLED_THEMES: &str = include_str!("../themes/uog.json");
+const BUNDLED_THEME_NAMES: [&str; 2] = ["uog light", "uog dark"];
 // How often an open document is checked for changes on disk.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -68,6 +71,9 @@ struct Settings {
     line_height: f32,
     // The app Shift-Cmd-E opens the file in, by name or path. None looks for a known editor.
     external_editor: Option<String>,
+    // The themes used when the system is in light and in dark appearance, by name.
+    light_theme: String,
+    dark_theme: String,
 }
 
 impl Default for Settings {
@@ -77,6 +83,8 @@ impl Default for Settings {
             font: FONTS[0].into(),
             line_height: LINE_HEIGHTS[0],
             external_editor: None,
+            light_theme: BUNDLED_THEME_NAMES[0].into(),
+            dark_theme: BUNDLED_THEME_NAMES[1].into(),
         }
     }
 }
@@ -121,6 +129,67 @@ impl Settings {
             eprintln!("mde: could not save {}: {error}", path.display());
         }
     }
+}
+
+/// Loads the themes in the `themes` folder beside the settings file, and loads them again
+/// whenever a file there changes.
+fn watch_themes(cx: &mut App) {
+    cx.observe_global::<ThemeRegistry>(apply_themes).detach();
+    let folder = Settings::path().and_then(|path| Some(path.parent()?.join("themes")));
+    let watching = folder.map(|folder| ThemeRegistry::watch_dir(folder, cx, apply_themes));
+    if !matches!(watching, Some(Ok(()))) {
+        eprintln!("mde: could not watch the themes folder, using the built-in themes");
+        apply_themes(cx);
+    }
+}
+
+/// Puts the light and dark themes named in the settings into use. A name that matches no
+/// theme leaves the built-in theme for that appearance in place.
+fn apply_themes(cx: &mut App) {
+    let known = |cx: &App, name: &str| ThemeRegistry::global(cx).themes().contains_key(name);
+    if BUNDLED_THEME_NAMES.iter().any(|name| !known(cx, name)) {
+        // A theme of the same name in the themes folder is kept in preference to this one.
+        ThemeRegistry::global_mut(cx)
+            .load_themes_from_str(BUNDLED_THEMES)
+            .expect("the built-in themes are valid");
+        assert!(
+            BUNDLED_THEME_NAMES.iter().all(|name| known(cx, name)),
+            "the built-in themes have the names the app looks for"
+        );
+    }
+
+    let registry = ThemeRegistry::global(cx);
+    for failed in registry.failed_files() {
+        eprintln!(
+            "mde: ignoring theme file {}: {}",
+            failed.path.display(),
+            failed.message
+        );
+    }
+    let settings = cx.global::<Settings>();
+    let wanted = [
+        BUNDLED_THEME_NAMES[0],
+        BUNDLED_THEME_NAMES[1],
+        settings.light_theme.as_str(),
+        settings.dark_theme.as_str(),
+    ];
+    let themes: Vec<_> = wanted
+        .iter()
+        .filter_map(|name| {
+            let theme = registry.themes().get(*name).cloned();
+            if theme.is_none() {
+                eprintln!("mde: no theme called {name:?}, using the built-in one");
+            }
+            theme
+        })
+        .collect();
+    Theme::update(cx, |theme| {
+        for config in &themes {
+            theme.apply_config(config);
+        }
+    });
+    // Each theme has just been applied in turn: this settles on the one the system calls for.
+    Theme::sync_system_appearance(None, cx);
 }
 
 fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) {
@@ -898,6 +967,7 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         cx.set_global(Settings::load());
+        watch_themes(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-=", ZoomIn, None),
             KeyBinding::new("cmd-+", ZoomIn, None),

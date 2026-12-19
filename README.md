@@ -61,6 +61,21 @@ Text size, font and line spacing apply to every window and are kept in `~/Librar
 
 Opening a file that is already open brings its window forward.
 
+### Themes
+
+Colours come from a theme. Two are built in, `uog light` and `uog dark`, and the one that matches the system's light or dark setting is used.
+
+To use your own, put theme files in `~/Library/Application Support/mde-rust/themes/` and name the themes in the settings file:
+
+```json
+"light_theme": "uog light",
+"dark_theme": "my dark theme"
+```
+
+Theme files are in GPUI Kit's theme format. `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The folder is watched, so saving a theme file updates the open windows. A change to the names in the settings file needs a restart.
+
+A file that defines a theme called `uog light` or `uog dark` replaces the built-in one. A theme file that cannot be read is ignored, and so far that is only reported on the app's error output.
+
 ### Finding text
 
 Cmd-F opens a find bar under the document. Matches are highlighted as you type and the view scrolls to the first one. Return or Cmd-G moves to the next match, Shift-Return or Shift-Cmd-G to the one before, and Esc closes the bar.
