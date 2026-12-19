@@ -70,7 +70,7 @@ Opening a file that is already open brings its window forward.
 
 Colours come from a theme. Two are built in, `uog light` and `uog dark`, and the one that matches the system's light or dark setting is used.
 
-To add more, use "Add a theme from a file" in the settings window, then pick the theme for light mode and for dark mode from the lists there. The file is copied into a `themes` folder beside the settings file.
+To add more, use "Add a theme" in the settings window, then pick the theme for light mode and for dark mode from the lists there. The file is copied into a `themes` folder beside the settings file.
 
 Theme files are in GPUI Kit's theme format, and [its repository has a folder of ready-made ones](https://github.com/longbridge/gpui-kit/tree/main/themes). `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The themes folder is watched, so saving a file there updates the open windows. Zed themes cannot be added yet.
 

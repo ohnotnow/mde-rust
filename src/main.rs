@@ -5,13 +5,17 @@ use std::time::{Duration, SystemTime};
 
 use futures::{channel::mpsc, StreamExt};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::text::{
     MarkdownExtensions, RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle,
 };
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry, ThemeSet, WindowExt as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Theme, ThemeRegistry, ThemeSet,
+    WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -335,6 +339,8 @@ struct Editing {
     state: Entity<EditorState>,
     // There are edits that have not been saved.
     dirty: bool,
+    // Cmd-S has been pressed, and nothing has changed since.
+    saved: bool,
     // The file changed on disk while there were unsaved edits.
     changed_on_disk: bool,
     // Esc was pressed with unsaved edits: a second Esc discards them.
@@ -441,6 +447,8 @@ impl Reader {
                 }
             }
             Some(editing) => {
+                // What is about to be shown came from outside, not from a save made here.
+                editing.saved = false;
                 let state = editing.state.clone();
                 if self.load(cx).is_ok() {
                     let source = self.source.clone();
@@ -478,6 +486,7 @@ impl Reader {
         let changes = cx.subscribe(&state, |reader: &mut Reader, _, event: &InputEvent, cx| {
             if let (InputEvent::Change, Some(editing)) = (event, reader.editing.as_mut()) {
                 editing.dirty = true;
+                editing.saved = false;
                 cx.notify();
             }
         });
@@ -485,6 +494,7 @@ impl Reader {
         self.editing = Some(Editing {
             state,
             dirty: false,
+            saved: false,
             changed_on_disk: false,
             confirming_discard: false,
             save_error: None,
@@ -718,6 +728,8 @@ impl Reader {
                 Err(error) => editing.save_error = Some(error.to_string()),
             }
         }
+        // With nothing to write, the file is still as saved as it can be.
+        editing.saved = !editing.dirty;
         self.keep_editing(window, cx);
     }
 
@@ -746,8 +758,11 @@ impl Reader {
             )
         } else if editing.dirty {
             ("Unsaved changes".into(), false)
-        } else {
+        } else if editing.saved {
             ("Saved".into(), false)
+        } else {
+            // Just opened, or reloaded: there is nothing to report.
+            ("".into(), false)
         };
         let theme = cx.theme();
         let (border, warning, warning_foreground) =
@@ -1010,6 +1025,8 @@ impl SettingsView {
             list.set_items(SearchableVec::new(darks), window, cx);
             list.set_selected_value(&dark, window, cx);
         });
+        // The window also shows settings outside the lists, so draw it again.
+        cx.notify();
     }
 
     /// Asks for a file, then runs `then` on the settings with the file chosen and reports
@@ -1055,102 +1072,150 @@ impl SettingsView {
     }
 }
 
+/// An app's name without its folder or ".app", for showing to the user.
+fn editor_name(app: &str) -> String {
+    Path::new(app)
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| app.into())
+}
+
+/// How much bigger than usual the settings window draws itself: it follows the reading
+/// size, within what still fits on a screen.
+fn settings_scale(cx: &App) -> f32 {
+    (cx.global::<Settings>().font_size / DEFAULT_FONT_SIZE).clamp(1., 1.4)
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_window_title("MDE Settings");
+        // Everything below is sized in rems, so labels and controls grow together.
+        window.set_rem_size(cx.theme().font_size * settings_scale(cx));
         let settings = cx.global::<Settings>();
-        // The window's own text follows the reading size, within what fits its layout.
-        let text_size = settings.font_size.clamp(DEFAULT_FONT_SIZE, 22.);
         let reading_size = settings.font_size;
-        let editor = settings
-            .external_editor
-            .clone()
-            .unwrap_or_else(|| "Chosen automatically".into());
+        let editor = match &settings.external_editor {
+            Some(app) => editor_name(app),
+            None => "the first editor it finds, such as VS Code or Zed".into(),
+        };
+        let editor_chosen = settings.external_editor.is_some();
         let muted = cx.theme().muted_foreground;
 
-        let heading = |text: &'static str| {
+        // One setting: what it is on the left, the control that changes it on the right.
+        let row =
+            |title: &'static str, about: Option<String>, control: AnyElement| {
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        v_flex().flex_1().min_w_0().gap_1().child(title).when_some(
+                            about,
+                            |this, about| {
+                                this.child(div().text_sm().text_color(muted).child(about))
+                            },
+                        ),
+                    )
+                    .child(control)
+            };
+        let list = |state: &Entity<Choices>| {
             div()
-                .pt_6()
-                .pb_2()
-                .font_weight(FontWeight::BOLD)
-                .child(text)
+                .w(rems(15.))
+                .flex_none()
+                .child(Select::new(state))
+                .into_any_element()
         };
-        let label = |text: &'static str| div().pt_3().pb_1().child(text);
-        let row = || div().flex().items_center().gap_3();
+        let group = |title: &'static str| GroupBox::new().id(title).fill().title(title);
 
-        div()
-            .id("settings")
-            .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .text_size(px(text_size))
-            .child(heading("Text"))
-            .child(label("Text size"))
+        let text_size = h_flex()
+            .gap_3()
+            .items_center()
             .child(
-                row()
-                    .child(
-                        Button::new("smaller")
-                            .label("Smaller")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ZoomOut), cx)
-                            }),
-                    )
-                    .child(format!("{reading_size}"))
-                    .child(
-                        Button::new("bigger")
-                            .label("Bigger")
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomIn), cx)),
-                    ),
+                Button::new("smaller")
+                    .icon(Icon::new(IconName::Minus))
+                    .accessibility_label("Smaller text")
+                    .outline()
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomOut), cx)),
             )
-            .child(label("Font"))
-            .child(Select::new(&self.font))
-            .child(label("Line spacing"))
-            .child(Select::new(&self.line_height))
-            .child(heading("Colours"))
-            .child(label("When the system is in light mode"))
-            .child(Select::new(&self.light_theme))
-            .child(label("When the system is in dark mode"))
-            .child(Select::new(&self.dark_theme))
             .child(
-                div().pt_3().child(
-                    Button::new("add-theme")
-                        .label("Add a theme from a file")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.choose_file("Add theme", |path, _| import_theme(path), window, cx)
-                        })),
-                ),
+                div()
+                    .w(rems(2.5))
+                    .text_center()
+                    .child(format!("{reading_size}")),
             )
-            .child(heading("Editing"))
-            .child(label("Open in another editor (Shift-Cmd-E) uses"))
-            .child(div().pb_2().text_color(muted).child(editor))
             .child(
-                row()
-                    .child(
-                        Button::new("choose-editor")
-                            .label("Choose an app")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.choose_file(
-                                    "Use this app",
-                                    |path, cx| {
-                                        let app = path.to_string_lossy().into_owned();
-                                        change(cx, |settings| {
-                                            settings.external_editor = Some(app.clone())
-                                        });
-                                        Ok(format!("Shift-Cmd-E now opens {app}"))
-                                    },
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    )
-                    .child(
-                        Button::new("auto-editor")
-                            .label("Choose automatically")
-                            .on_click(|_, _, cx| {
-                                change(cx, |settings| settings.external_editor = None)
-                            }),
-                    ),
+                Button::new("bigger")
+                    .icon(Icon::new(IconName::Plus))
+                    .accessibility_label("Bigger text")
+                    .outline()
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomIn), cx)),
             )
+            .into_any_element();
+        let add_theme = Button::new("add-theme")
+            .label("Choose a file")
+            .outline()
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.choose_file("Add theme", |path, _| import_theme(path), window, cx)
+            }))
+            .into_any_element();
+        let choose_editor = h_flex()
+            .gap_2()
+            .child(
+                Button::new("choose-editor")
+                    .label("Choose an app")
+                    .outline()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.choose_file(
+                            "Use this app",
+                            |path, cx| {
+                                let app = path.to_string_lossy().into_owned();
+                                change(cx, |settings| settings.external_editor = Some(app.clone()));
+                                Ok(format!("Shift-Cmd-E now opens {}", editor_name(&app)))
+                            },
+                            window,
+                            cx,
+                        )
+                    })),
+            )
+            // Only offered when there is a choice to undo.
+            .when(editor_chosen, |this| {
+                this.child(
+                    Button::new("auto-editor")
+                        .label("Go back to automatic")
+                        .outline()
+                        .on_click(|_, _, cx| {
+                            change(cx, |settings| settings.external_editor = None)
+                        }),
+                )
+            })
+            .into_any_element();
+
+        div().id("settings").size_full().overflow_y_scroll().child(
+            v_flex()
+                .p_6()
+                .gap_6()
+                .child(
+                    group("Text")
+                        .child(row("Text size", None, text_size))
+                        .child(row("Font", None, list(&self.font)))
+                        .child(row("Line spacing", None, list(&self.line_height))),
+                )
+                .child(
+                    group("Colours")
+                        .child(row("In light mode", None, list(&self.light_theme)))
+                        .child(row("In dark mode", None, list(&self.dark_theme)))
+                        .child(row(
+                            "Add a theme",
+                            Some("Adds the colour themes in a file to the lists above".into()),
+                            add_theme,
+                        )),
+                )
+                .child(group("Editing").child(row(
+                    "Open in another editor",
+                    Some(format!("Shift-Cmd-E opens the file in {editor}")),
+                    choose_editor,
+                ))),
+        )
     }
 }
 
@@ -1164,9 +1229,14 @@ fn open_settings(cx: &mut App) {
             return;
         }
     }
-    let bounds = Bounds::centered(None, size(px(560.), px(720.)), cx);
+    // Big enough to show everything at the size it will be drawn, if the screen allows.
+    let scale = settings_scale(cx);
+    let mut wanted = size(px(640. * scale), px(680. * scale));
+    if let Some(display) = cx.primary_display() {
+        wanted.height = wanted.height.min(display.bounds().size.height - px(120.));
+    }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx))),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
