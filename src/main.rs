@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::{channel::mpsc, StreamExt};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::text::{
     MarkdownExtensions, RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle,
 };
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry, ThemeSet, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
+        OpenSettings,
         CloseWindow,
         Quit
     ]
@@ -40,6 +43,9 @@ const MAX_FONT_SIZE: f32 = 48.;
 const CODE_SCALE: f32 = 0.875;
 const FONTS: [&str; 3] = [".SystemUIFont", "Georgia", "Menlo"];
 const LINE_HEIGHTS: [f32; 3] = [1.5, 1.8, 2.2];
+// What the settings window calls each of `LINE_HEIGHTS`, and the system font.
+const LINE_HEIGHT_NAMES: [&str; 3] = ["Normal", "Roomy", "Extra roomy"];
+const SYSTEM_FONT_NAME: &str = "System";
 // Editors looked for, in this order, when the settings name none. These are macOS bundle
 // identifiers, the names apps are registered under.
 const KNOWN_EDITORS: [&str; 9] = [
@@ -96,6 +102,11 @@ impl Settings {
         Some(dirs::config_dir()?.join("mde-rust").join("settings.json"))
     }
 
+    /// Where theme files are kept: a folder beside the settings file.
+    fn themes_folder() -> Option<PathBuf> {
+        Some(Self::path()?.parent()?.join("themes"))
+    }
+
     fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();
@@ -135,8 +146,8 @@ impl Settings {
 /// whenever a file there changes.
 fn watch_themes(cx: &mut App) {
     cx.observe_global::<ThemeRegistry>(apply_themes).detach();
-    let folder = Settings::path().and_then(|path| Some(path.parent()?.join("themes")));
-    let watching = folder.map(|folder| ThemeRegistry::watch_dir(folder, cx, apply_themes));
+    let watching =
+        Settings::themes_folder().map(|folder| ThemeRegistry::watch_dir(folder, cx, apply_themes));
     if !matches!(watching, Some(Ok(()))) {
         eprintln!("mde: could not watch the themes folder, using the built-in themes");
         apply_themes(cx);
@@ -190,6 +201,41 @@ fn apply_themes(cx: &mut App) {
     });
     // Each theme has just been applied in turn: this settles on the one the system calls for.
     Theme::sync_system_appearance(None, cx);
+}
+
+/// Copies a theme file into the themes folder, where the watcher picks it up. Returns a
+/// sentence for the user either way.
+fn import_theme(path: &Path) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or("That is not a file")?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("Could not read {name}: {error}"))?;
+    // A Zed theme has the same outline, so it has to be recognised before parsing.
+    let is_zed = serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|json| json["themes"][0]["style"].is_object());
+    if is_zed {
+        return Err(format!(
+            "{name} is a Zed theme. Adding those is not built yet."
+        ));
+    }
+    let themes = serde_json::from_str::<ThemeSet>(&text)
+        .map_err(|error| format!("{name} is not a theme this app can read: {error}"))?
+        .themes;
+    if themes.is_empty() {
+        return Err(format!("{name} has no themes in it"));
+    }
+    let folder = Settings::themes_folder().ok_or("There is nowhere to keep themes")?;
+    let target = folder.join(&name);
+    if target.exists() {
+        return Err(format!("A theme file called {name} has already been added"));
+    }
+    std::fs::create_dir_all(&folder)
+        .and_then(|_| std::fs::copy(path, &target))
+        .map_err(|error| format!("Could not add {name}: {error}"))?;
+    let names: Vec<_> = themes.iter().map(|theme| theme.name.to_string()).collect();
+    Ok(format!("Added {}", names.join(", ")))
 }
 
 fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) {
@@ -823,6 +869,322 @@ impl Render for Reader {
     }
 }
 
+type Choices = SelectState<SearchableVec<String>>;
+
+/// The settings window. Each list shows the current setting and changes it when picked.
+struct SettingsView {
+    font: Entity<Choices>,
+    line_height: Entity<Choices>,
+    light_theme: Entity<Choices>,
+    dark_theme: Entity<Choices>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The settings window, if it is open, so a second one is never opened.
+#[derive(Default)]
+struct SettingsWindow(Option<AnyWindowHandle>);
+
+impl Global for SettingsWindow {}
+
+/// The names of the loaded themes for light or for dark appearance.
+fn theme_names(dark: bool, cx: &App) -> Vec<String> {
+    ThemeRegistry::global(cx)
+        .sorted_themes()
+        .into_iter()
+        .filter(|theme| theme.mode.is_dark() == dark)
+        .map(|theme| theme.name.to_string())
+        .collect()
+}
+
+impl SettingsView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut fonts = cx.text_system().all_font_names();
+        fonts.sort();
+        fonts.dedup();
+        fonts.insert(0, SYSTEM_FONT_NAME.into());
+        let spacings = LINE_HEIGHT_NAMES.map(String::from).to_vec();
+        let list = |items: Vec<String>, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| SelectState::new(SearchableVec::new(items), None, window, cx))
+        };
+        // There can be hundreds of fonts, so this list can be searched by typing.
+        let font = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(fonts), None, window, cx).searchable(true)
+        });
+        let line_height = list(spacings, window, cx);
+        let light_theme = list(Vec::new(), window, cx);
+        let dark_theme = list(Vec::new(), window, cx);
+
+        // Each list saves its setting when something is picked from it.
+        let picked = |list: &Entity<Choices>,
+                      save: fn(&mut Settings, &str),
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+            cx.subscribe_in(
+                list,
+                window,
+                move |_, _, event: &SelectEvent<SearchableVec<String>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let value = value.clone();
+                        change(cx, |settings| save(settings, &value));
+                        apply_themes(cx);
+                    }
+                },
+            )
+        };
+        let subscriptions = vec![
+            picked(
+                &font,
+                |settings, name| {
+                    settings.font = if name == SYSTEM_FONT_NAME {
+                        FONTS[0].into()
+                    } else {
+                        name.into()
+                    }
+                },
+                window,
+                cx,
+            ),
+            picked(
+                &line_height,
+                |settings, name| {
+                    if let Some(index) = LINE_HEIGHT_NAMES.iter().position(|n| *n == name) {
+                        settings.line_height = LINE_HEIGHTS[index];
+                    }
+                },
+                window,
+                cx,
+            ),
+            picked(
+                &light_theme,
+                |settings, name| settings.light_theme = name.into(),
+                window,
+                cx,
+            ),
+            picked(
+                &dark_theme,
+                |settings, name| settings.dark_theme = name.into(),
+                window,
+                cx,
+            ),
+            // Keys such as Cmd-T change settings too, and a new theme file changes the lists.
+            cx.observe_global_in::<Settings>(window, Self::show_settings),
+            cx.observe_global_in::<ThemeRegistry>(window, Self::show_settings),
+        ];
+        let mut view = Self {
+            font,
+            line_height,
+            light_theme,
+            dark_theme,
+            _subscriptions: subscriptions,
+        };
+        view.show_settings(window, cx);
+        view
+    }
+
+    /// Makes every list show the current setting.
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = cx.global::<Settings>();
+        let font = if settings.font == FONTS[0] {
+            SYSTEM_FONT_NAME.to_string()
+        } else {
+            settings.font.clone()
+        };
+        let spacing = LINE_HEIGHTS
+            .iter()
+            .position(|height| *height == settings.line_height)
+            .map(|index| LINE_HEIGHT_NAMES[index].to_string());
+        let (light, dark) = (settings.light_theme.clone(), settings.dark_theme.clone());
+        let (lights, darks) = (theme_names(false, cx), theme_names(true, cx));
+
+        self.font
+            .update(cx, |list, cx| list.set_selected_value(&font, window, cx));
+        if let Some(spacing) = spacing {
+            self.line_height
+                .update(cx, |list, cx| list.set_selected_value(&spacing, window, cx));
+        }
+        self.light_theme.update(cx, |list, cx| {
+            list.set_items(SearchableVec::new(lights), window, cx);
+            list.set_selected_value(&light, window, cx);
+        });
+        self.dark_theme.update(cx, |list, cx| {
+            list.set_items(SearchableVec::new(darks), window, cx);
+            list.set_selected_value(&dark, window, cx);
+        });
+    }
+
+    /// Asks for a file, then runs `then` on the settings with the file chosen and reports
+    /// what it returns.
+    fn choose_file(
+        &mut self,
+        prompt: &'static str,
+        then: fn(&Path, &mut App) -> Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let outcome = match chosen.await {
+                Ok(Ok(Some(paths))) => match paths.first() {
+                    Some(path) => cx.update(|_, cx| then(path, cx)).unwrap_or_else(|error| {
+                        Err(format!("The settings window has closed: {error}"))
+                    }),
+                    None => return,
+                },
+                // The file chooser was cancelled.
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => Err(format!("Could not show the file chooser: {error}")),
+                Err(error) => Err(format!("Could not show the file chooser: {error}")),
+            };
+            let note = match outcome {
+                Ok(message) => Notification::success(message),
+                Err(message) => {
+                    eprintln!("mde: {message}");
+                    Notification::error(message).autohide(false)
+                }
+            };
+            // Fails only if the window has closed, when there is nowhere to show it.
+            cx.update(|window, cx| window.push_notification(note, cx))
+                .ok();
+        })
+        .detach();
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_window_title("MDE Settings");
+        let settings = cx.global::<Settings>();
+        // The window's own text follows the reading size, within what fits its layout.
+        let text_size = settings.font_size.clamp(DEFAULT_FONT_SIZE, 22.);
+        let reading_size = settings.font_size;
+        let editor = settings
+            .external_editor
+            .clone()
+            .unwrap_or_else(|| "Chosen automatically".into());
+        let muted = cx.theme().muted_foreground;
+
+        let heading = |text: &'static str| {
+            div()
+                .pt_6()
+                .pb_2()
+                .font_weight(FontWeight::BOLD)
+                .child(text)
+        };
+        let label = |text: &'static str| div().pt_3().pb_1().child(text);
+        let row = || div().flex().items_center().gap_3();
+
+        div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .p_6()
+            .text_size(px(text_size))
+            .child(heading("Text"))
+            .child(label("Text size"))
+            .child(
+                row()
+                    .child(
+                        Button::new("smaller")
+                            .label("Smaller")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ZoomOut), cx)
+                            }),
+                    )
+                    .child(format!("{reading_size}"))
+                    .child(
+                        Button::new("bigger")
+                            .label("Bigger")
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ZoomIn), cx)),
+                    ),
+            )
+            .child(label("Font"))
+            .child(Select::new(&self.font))
+            .child(label("Line spacing"))
+            .child(Select::new(&self.line_height))
+            .child(heading("Colours"))
+            .child(label("When the system is in light mode"))
+            .child(Select::new(&self.light_theme))
+            .child(label("When the system is in dark mode"))
+            .child(Select::new(&self.dark_theme))
+            .child(
+                div().pt_3().child(
+                    Button::new("add-theme")
+                        .label("Add a theme from a file")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.choose_file("Add theme", |path, _| import_theme(path), window, cx)
+                        })),
+                ),
+            )
+            .child(heading("Editing"))
+            .child(label("Open in another editor (Shift-Cmd-E) uses"))
+            .child(div().pb_2().text_color(muted).child(editor))
+            .child(
+                row()
+                    .child(
+                        Button::new("choose-editor")
+                            .label("Choose an app")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.choose_file(
+                                    "Use this app",
+                                    |path, cx| {
+                                        let app = path.to_string_lossy().into_owned();
+                                        change(cx, |settings| {
+                                            settings.external_editor = Some(app.clone())
+                                        });
+                                        Ok(format!("Shift-Cmd-E now opens {app}"))
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("auto-editor")
+                            .label("Choose automatically")
+                            .on_click(|_, _, cx| {
+                                change(cx, |settings| settings.external_editor = None)
+                            }),
+                    ),
+            )
+    }
+}
+
+/// Opens the settings window, or brings it forward if it is already open.
+fn open_settings(cx: &mut App) {
+    if let Some(window) = cx.global::<SettingsWindow>().0 {
+        if window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let bounds = Bounds::centered(None, size(px(560.), px(720.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.global_mut::<SettingsWindow>().0 = Some(window.window_handle());
+        cx.new(|cx| SettingsView::new(window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+/// The reader shown in `window`, if it is a document window.
+fn reader_in(window: AnyWindowHandle, cx: &App) -> Option<Entity<Reader>> {
+    cx.global::<Readers>()
+        .0
+        .iter()
+        .find(|reader| reader.read(cx).window == Some(window))
+        .cloned()
+}
+
 /// Every open window's document, so a file can be matched to a window that already shows it.
 #[derive(Default)]
 struct Readers(Vec<Entity<Reader>>);
@@ -910,13 +1272,7 @@ fn with_active_reader(
         let Some(window) = cx.active_window() else {
             return;
         };
-        let reader = cx
-            .global::<Readers>()
-            .0
-            .iter()
-            .find(|reader| reader.read(cx).window == Some(window))
-            .cloned();
-        let Some(reader) = reader else {
+        let Some(reader) = reader_in(window, cx) else {
             return;
         };
         let updated = window.update(cx, |_, window, cx| {
@@ -981,6 +1337,7 @@ fn main() {
             KeyBinding::new("cmd-f", Find, None),
             KeyBinding::new("cmd-g", FindNext, None),
             KeyBinding::new("cmd-shift-g", FindPrevious, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
@@ -1015,12 +1372,25 @@ fn main() {
         cx.on_action(|_: &Save, cx| {
             with_active_reader(cx, |reader, window, cx| reader.save(window, cx))
         });
+        cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
         cx.on_action(|_: &CloseWindow, cx| {
-            with_active_reader(cx, |reader, window, cx| {
-                if reader.can_close(window, cx) {
-                    window.remove_window();
+            cx.defer(|cx| {
+                let Some(window) = cx.active_window() else {
+                    return;
+                };
+                // A document window asks first if it has unsaved edits; any other just closes.
+                let reader = reader_in(window, cx);
+                let closed = window.update(cx, |_, window, cx| {
+                    let can_close = reader
+                        .is_none_or(|reader| reader.update(cx, |r, cx| r.can_close(window, cx)));
+                    if can_close {
+                        window.remove_window();
+                    }
+                });
+                if let Err(error) = closed {
+                    eprintln!("mde: could not close window: {error}");
                 }
-            })
+            });
         });
         cx.on_action(|_: &Quit, cx| cx.defer(quit));
         cx.on_window_closed(|cx, closed| {
@@ -1036,6 +1406,7 @@ fn main() {
         })
         .detach();
 
+        cx.set_global(SettingsWindow::default());
         cx.set_global(Readers::default());
         // Always start with a window: a file passed on the command line or by Finder fills it.
         new_window(cx);

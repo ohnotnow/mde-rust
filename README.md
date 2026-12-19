@@ -54,10 +54,15 @@ cargo run --release -- path/to/file.md
 | Cmd-F | Find in the document |
 | Cmd-G, Shift-Cmd-G | Next match, previous match |
 | Esc | Leave the editor |
+| Cmd-, | Settings |
 | Cmd-W | Close the window |
 | Cmd-Q | Quit |
 
-Text size, font and line spacing apply to every window and are kept in `~/Library/Application Support/mde-rust/settings.json`.
+### Settings
+
+Cmd-, opens the settings window. It sets the text size, the font (any font installed on the machine), the line spacing, the colours for light and dark mode, and the app that Shift-Cmd-E opens files in.
+
+Settings apply to every window and are kept in `~/Library/Application Support/mde-rust/settings.json`.
 
 Opening a file that is already open brings its window forward.
 
@@ -65,14 +70,9 @@ Opening a file that is already open brings its window forward.
 
 Colours come from a theme. Two are built in, `uog light` and `uog dark`, and the one that matches the system's light or dark setting is used.
 
-To use your own, put theme files in `~/Library/Application Support/mde-rust/themes/` and name the themes in the settings file:
+To add more, use "Add a theme from a file" in the settings window, then pick the theme for light mode and for dark mode from the lists there. The file is copied into a `themes` folder beside the settings file.
 
-```json
-"light_theme": "uog light",
-"dark_theme": "my dark theme"
-```
-
-Theme files are in GPUI Kit's theme format. `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The folder is watched, so saving a theme file updates the open windows. A change to the names in the settings file needs a restart.
+Theme files are in GPUI Kit's theme format, and [its repository has a folder of ready-made ones](https://github.com/longbridge/gpui-kit/tree/main/themes). `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The themes folder is watched, so saving a file there updates the open windows. Zed themes cannot be added yet.
 
 A file that defines a theme called `uog light` or `uog dark` replaces the built-in one. A theme file that cannot be read is ignored, and so far that is only reported on the app's error output.
 
@@ -96,11 +96,7 @@ The editor has no syntax colouring.
 
 Shift-Cmd-E hands the file to a separate editor and leaves the window as it is. With nothing set, it uses the first of these that is installed: Visual Studio Code, Cursor, Zed, Sublime Text, BBEdit, Nova, MacVim, TextMate, and failing those TextEdit.
 
-To choose the editor yourself, add its name or the path to the app to the settings file:
-
-```json
-"external_editor": "Zed"
-```
+To choose the editor yourself, use "Choose an app" in the settings window.
 
 ## Contributing
 
