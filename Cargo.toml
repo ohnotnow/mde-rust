@@ -1,0 +1,12 @@
+[package]
+name = "mde-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gpui-kit = "1.0.0"
+futures = "0.3"
+url = "2"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
