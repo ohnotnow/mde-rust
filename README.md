@@ -1,0 +1,92 @@
+# mde-rust
+
+A Markdown viewer for macOS with a built-in editor for quick fixes, written in Rust on [GPUI Kit](https://gpui-kit.com).
+
+It is a port of [mde](https://github.com/ohnotnow/mde), a Swift app that does the same job with a web view. This one draws the Markdown natively.
+
+## What it does
+
+Open a `.md` file from Finder and it is shown rendered, one window per file. The window reloads by itself when the file changes on disk.
+
+Cmd-E swaps the rendered view for a plain text editor on the same file. It is not meant for writing documents.
+
+Opening a document never makes a network request. Images are loaded only from disk, relative to the document's folder. Remote images and `data:` images are refused and show as a broken image with their alt text.
+
+YAML front-matter is shown as a code block above the document. Light or dark follows the system setting.
+
+So far it has only been built and run on macOS.
+
+## Prerequisites
+
+- macOS 15 or later
+- Rust and Cargo. It was developed with 1.100.1 and older versions have not been tried.
+- Xcode. The machine it was built on has the full Xcode installed. Whether the Command Line Tools alone are enough has not been tried.
+
+## Getting started
+
+Clone the repository, then:
+
+```sh
+./build.sh
+open build/MDERust.app
+```
+
+Once the app has been opened, "MDE Rust" appears under Open With for Markdown files in Finder. It does not make itself the default.
+
+To run it without building the app:
+
+```sh
+cargo run --release -- path/to/file.md
+```
+
+## Usage
+
+| Key | What it does |
+| --- | --- |
+| Cmd-= or Cmd-+ | Bigger text |
+| Cmd-- | Smaller text |
+| Cmd-0 | Text back to the default size |
+| Cmd-T | Next font: system, Georgia, Menlo |
+| Cmd-L | Next line spacing |
+| Cmd-E | Switch to the editor, or back to the viewer |
+| Shift-Cmd-E | Open the file in a separate editor |
+| Cmd-S | Save, and stay in the editor |
+| Cmd-F | Find in the document |
+| Cmd-G, Shift-Cmd-G | Next match, previous match |
+| Esc | Leave the editor |
+| Cmd-W | Close the window |
+| Cmd-Q | Quit |
+
+Text size, font and line spacing apply to every window and are kept in `~/Library/Application Support/mde-rust/settings.json`.
+
+Opening a file that is already open brings its window forward.
+
+### Finding text
+
+Cmd-F opens a find bar under the document. Matches are highlighted as you type and the view scrolls to the first one. Return or Cmd-G moves to the next match, Shift-Return or Shift-Cmd-G to the one before, and Esc closes the bar.
+
+Upper and lower case are treated as the same, for unaccented letters only. Find stops at the first 1000 matches, so in a very long document a common word cannot be stepped through to the end.
+
+In the editor, Cmd-F opens the editor's own search instead.
+
+### Editing
+
+Leaving the editor with unsaved changes turns the strip along the bottom into a warning: press Esc again to discard the changes, or any other key to carry on editing. Closing the window, or quitting with Cmd-Q, raises the same warning.
+
+If the file changes on disk while you have unsaved changes, the strip says so. Cmd-S then overwrites the file, and Esc twice discards your changes and shows the new version.
+
+The editor has no syntax colouring.
+
+### Opening in another editor
+
+Shift-Cmd-E hands the file to a separate editor and leaves the window as it is. With nothing set, it uses the first of these that is installed: Visual Studio Code, Cursor, Zed, Sublime Text, BBEdit, Nova, MacVim, TextMate, and failing those TextEdit.
+
+To choose the editor yourself, add its name or the path to the app to the settings file:
+
+```json
+"external_editor": "Zed"
+```
+
+## Contributing
+
+Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` first. There are no automated tests yet.
