@@ -1,11 +1,15 @@
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::{channel::mpsc, StreamExt};
-use gpui_kit::component::input::{Editor, EditorState, Escape, InputEvent};
-use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::text::{
+    MarkdownExtensions, RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle,
+};
+use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -19,7 +23,11 @@ actions!(
         NextFont,
         NextLineHeight,
         ToggleEditor,
+        OpenExternally,
         Save,
+        Find,
+        FindNext,
+        FindPrevious,
         CloseWindow,
         Quit
     ]
@@ -32,6 +40,22 @@ const MAX_FONT_SIZE: f32 = 48.;
 const CODE_SCALE: f32 = 0.875;
 const FONTS: [&str; 3] = [".SystemUIFont", "Georgia", "Menlo"];
 const LINE_HEIGHTS: [f32; 3] = [1.5, 1.8, 2.2];
+// Editors looked for, in this order, when the settings name none. These are macOS bundle
+// identifiers, the names apps are registered under.
+const KNOWN_EDITORS: [&str; 9] = [
+    "com.microsoft.VSCode",
+    "com.todesktop.230313mzl4w4u92", // Cursor
+    "dev.zed.Zed",
+    "com.sublimetext.4",
+    "com.barebones.bbedit",
+    "com.panic.Nova",
+    "org.vim.MacVim",
+    "com.macromates.TextMate",
+    // Part of macOS, so there is always somewhere to send the file.
+    "com.apple.TextEdit",
+];
+// Find stops counting here: past this, more highlights only slow the window down.
+const MAX_MATCHES: usize = 1000;
 // How often an open document is checked for changes on disk.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -42,6 +66,8 @@ struct Settings {
     font_size: f32,
     font: String,
     line_height: f32,
+    // The app Shift-Cmd-E opens the file in, by name or path. None looks for a known editor.
+    external_editor: Option<String>,
 }
 
 impl Default for Settings {
@@ -50,6 +76,7 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             font: FONTS[0].into(),
             line_height: LINE_HEIGHTS[0],
+            external_editor: None,
         }
     }
 }
@@ -112,6 +139,32 @@ fn next<'a, T: PartialEq>(options: &'a [T], current: &T) -> &'a T {
     &options[index]
 }
 
+/// Hands `path` to a separate editor through macOS's `open` command: the app named in the
+/// settings, or failing that the first of `KNOWN_EDITORS` that is installed.
+fn open_in_external_editor(path: &Path, chosen: Option<&str>) -> Result<(), String> {
+    let open = |flag: &str, app: &str| {
+        std::process::Command::new("open")
+            .args([flag, app])
+            .arg(path)
+            .output()
+            .map_err(|error| format!("Could not run open: {error}"))
+    };
+    if let Some(app) = chosen {
+        let output = open("-a", app)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let reason = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Could not open {app}: {}", reason.trim()));
+    }
+    for id in KNOWN_EDITORS {
+        if open("-b", id)?.status.success() {
+            return Ok(());
+        }
+    }
+    Err("Could not find an editor to open the file in".into())
+}
+
 /// One window's document. A window with no path yet shows the empty state.
 struct Reader {
     window: Option<AnyWindowHandle>,
@@ -122,10 +175,44 @@ struct Reader {
     modified: Option<SystemTime>,
     // Built once per window: a fresh set each render would re-parse the document.
     extensions: MarkdownExtensions,
+    // The rendered document. It is kept between frames so find can search and scroll it.
+    view: Entity<TextViewState>,
+    // Some while the find bar is showing under the viewer.
+    find: Option<Finding>,
     // Some while the editor is showing in place of the viewer.
     editing: Option<Editing>,
     // Holds the keyboard while the discard warning shows, so no key can reach the text.
     warning_focus: FocusHandle,
+}
+
+/// The find bar for one window's document.
+struct Finding {
+    input: Entity<InputState>,
+    // Where the search text occurs in the rendered document.
+    matches: Vec<Range<usize>>,
+    // The match that Return moves on from.
+    current: usize,
+    // The search text and document the matches belong to, so neither is searched twice.
+    searched: Option<(SharedString, RenderedText)>,
+    _events: Subscription,
+}
+
+/// Every place `query` occurs in `text`, up to `MAX_MATCHES`. Upper and lower case are
+/// treated as the same for unaccented letters only.
+fn find_matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let (text, query) = (text.as_bytes(), query.as_bytes());
+    let mut matches = Vec::new();
+    let mut start = 0;
+    while !query.is_empty() && start + query.len() <= text.len() && matches.len() < MAX_MATCHES {
+        let end = start + query.len();
+        if text[start..end].eq_ignore_ascii_case(query) {
+            matches.push(start..end);
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+    matches
 }
 
 /// The quick-fix editor for one window's document.
@@ -160,7 +247,13 @@ fn image_source(base: Option<&url::Url>, uri: &str) -> ImageSource {
 
 impl Reader {
     fn new(cx: &mut Context<Self>) -> Self {
+        let view = cx.new(|cx| TextViewState::markdown("", cx));
+        // The document is parsed in the background, so find looks again once that lands.
+        cx.observe(&view, |reader, _, cx| reader.refresh_find(cx))
+            .detach();
         Self {
+            view,
+            find: None,
             window: None,
             path: None,
             source: SharedString::default(),
@@ -181,7 +274,7 @@ impl Reader {
     }
 
     /// Reads the document from disk, noting its modification time for `reload_if_changed`.
-    fn load(&mut self) -> std::io::Result<()> {
+    fn load(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -190,16 +283,24 @@ impl Reader {
         let modified = std::fs::metadata(path)?.modified()?;
         self.source = std::fs::read_to_string(path)?.into();
         self.modified = Some(modified);
+        self.show_source(cx);
         Ok(())
     }
 
+    /// Hands the current text to the viewer.
+    fn show_source(&mut self, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        self.view.update(cx, |view, cx| view.set_text(&source, cx));
+    }
+
     /// Loads the document, showing the reason in its place if it cannot be read.
-    fn load_or_explain(&mut self) -> bool {
-        let Err(error) = self.load() else {
+    fn load_or_explain(&mut self, cx: &mut Context<Self>) -> bool {
+        let Err(error) = self.load(cx) else {
             return true;
         };
         if let Some(path) = &self.path {
             self.source = format!("# Could not open file\n\n{}\n\n{error}", path.display()).into();
+            self.show_source(cx);
         }
         false
     }
@@ -226,14 +327,14 @@ impl Reader {
             }
             Some(editing) => {
                 let state = editing.state.clone();
-                if self.load().is_ok() {
+                if self.load(cx).is_ok() {
                     let source = self.source.clone();
                     state.update(cx, |state, cx| state.set_value(source, window, cx));
                     cx.notify();
                 }
             }
             None => {
-                if self.load().is_ok() {
+                if self.load(cx).is_ok() {
                     eprintln!("mde: reloaded {}", path.display());
                     cx.notify();
                 }
@@ -247,8 +348,11 @@ impl Reader {
             return;
         }
         cx.notify();
+        self.find = None;
+        self.view
+            .update(cx, |view, cx| view.clear_range_highlights(cx));
         // Edit what is on disk now.
-        if !self.load_or_explain() {
+        if !self.load_or_explain(cx) {
             return;
         }
         let state = cx.new(|cx| {
@@ -283,10 +387,172 @@ impl Reader {
         }
     }
 
+    /// Cmd-F: shows the find bar under the viewer, or returns the keyboard to it.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path.is_none() || self.editing.is_some() {
+            return;
+        }
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let events = cx.subscribe(&input, |reader: &mut Reader, _, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::Change => reader.refresh_find(cx),
+                    // Return moves to the next match, Shift-Return to the one before.
+                    InputEvent::PressEnter { shift, .. } => reader.step_find(!shift, cx),
+                    _ => {}
+                }
+            });
+            self.find = Some(Finding {
+                input,
+                matches: Vec::new(),
+                current: 0,
+                searched: None,
+                _events: events,
+            });
+            cx.notify();
+        }
+        if let Some(find) = &self.find {
+            find.input.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    /// Searches again if the search text or the document has changed since the last search.
+    fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let searching = (
+            find.input.read(cx).value(),
+            self.view.read(cx).rendered_text(),
+        );
+        if find.searched.as_ref() == Some(&searching) {
+            return;
+        }
+        // Only new search text moves the view: a file reloading under the bar does not.
+        let new_query = find.searched.as_ref().map(|searched| &searched.0) != Some(&searching.0);
+        find.matches = find_matches(searching.1.as_str(), &searching.0);
+        find.current = if new_query {
+            0
+        } else {
+            find.current.min(find.matches.len().saturating_sub(1))
+        };
+        find.searched = Some(searching);
+        self.show_matches(new_query, cx);
+    }
+
+    /// Moves to the next match, or the one before, wrapping round at either end.
+    fn step_find(&mut self, forwards: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        find.current = (find.current + if forwards { 1 } else { count - 1 }) % count;
+        self.show_matches(true, cx);
+    }
+
+    /// Paints every match, the current one more strongly, and optionally scrolls to it.
+    fn show_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let colour = cx.theme().warning;
+        let highlights: Vec<_> = find
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(index, range)| {
+                let strength = if index == find.current { 0.75 } else { 0.3 };
+                RangeHighlight::new(range.clone(), colour.opacity(strength))
+            })
+            .collect();
+        let target = find.matches.get(find.current).filter(|_| reveal).cloned();
+        self.view.update(cx, |view, cx| {
+            if let Err(error) = view.set_range_highlights(highlights, cx) {
+                eprintln!("mde: could not highlight matches: {error}");
+            }
+            if let Some(range) = target {
+                if let Err(error) = view.reveal_range(range, cx) {
+                    eprintln!("mde: could not scroll to match: {error}");
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Esc: hides the find bar and its highlights, and returns the keyboard to the document.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_none() {
+            return;
+        }
+        self.view.update(cx, |view, cx| {
+            view.clear_range_highlights(cx);
+            view.focus_handle().clone().focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The bar under the viewer: the search text and how many matches there are.
+    fn find_bar(&self, find: &Finding, font_size: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = find.matches.len();
+        let summary = if find.input.read(cx).value().is_empty() {
+            String::new()
+        } else if count == 0 {
+            "No matches".into()
+        } else if count == MAX_MATCHES {
+            format!("{} of {count} or more", find.current + 1)
+        } else {
+            format!("{} of {count}", find.current + 1)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_size(px(font_size))
+            // The search box uses Esc itself first and passes it on when it has no use for it.
+            .on_action(cx.listener(|reader, _: &Escape, window, cx| reader.close_find(window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Input::new(&find.input).text_size(px(font_size))),
+            )
+            .child(summary)
+    }
+
+    /// Shift-Cmd-E: opens the file in a separate editor, leaving this window as it is.
+    fn open_externally(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let chosen = cx.global::<Settings>().external_editor.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            // Starting another app can take a moment, so it is kept off the drawing thread.
+            let opened = cx
+                .background_executor()
+                .spawn(async move { open_in_external_editor(&path, chosen.as_deref()) })
+                .await;
+            if let Err(message) = opened {
+                eprintln!("mde: {message}");
+                // Fails only if the window has closed, when there is nowhere to show it.
+                cx.update(|window, cx| {
+                    window.push_notification(Notification::error(message).autohide(false), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Returns to the viewer, dropping any unsaved edits.
     fn stop_editing(&mut self, cx: &mut Context<Self>) {
         self.editing = None;
-        self.load_or_explain();
+        self.load_or_explain(cx);
         cx.notify();
     }
 
@@ -446,14 +712,18 @@ impl Render for Reader {
         }
 
         let page = div()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .p_6()
             .text_size(px(font_size))
             .font_family(font)
             .line_height(relative(line_height));
 
+        let window_content = div().size_full().flex().flex_col();
         if self.path.is_none() {
-            return page.child("No document open. Open a Markdown file with MDE from Finder.");
+            return window_content
+                .child(page.child("No document open. Open a Markdown file with MDE from Finder."));
         }
 
         let base = self
@@ -462,16 +732,25 @@ impl Render for Reader {
             .and_then(|path| path.parent())
             .and_then(|folder| url::Url::from_directory_path(folder).ok());
 
-        page.child(
-            TextView::markdown("doc", self.source.clone())
-                .markdown_extensions(self.extensions.clone())
-                .image_source(move |uri| image_source(base.as_ref(), uri.as_ref()))
-                .style(TextViewStyle {
-                    code_block: StyleRefinement::default().text_size(px(font_size * CODE_SCALE)),
-                    ..Default::default()
-                })
-                .scrollable(true),
-        )
+        let find_bar = self
+            .find
+            .as_ref()
+            .map(|find| self.find_bar(find, font_size, cx));
+        window_content
+            .child(
+                page.child(
+                    TextView::new(&self.view)
+                        .markdown_extensions(self.extensions.clone())
+                        .image_source(move |uri| image_source(base.as_ref(), uri.as_ref()))
+                        .style(TextViewStyle {
+                            code_block: StyleRefinement::default()
+                                .text_size(px(font_size * CODE_SCALE)),
+                            ..Default::default()
+                        })
+                        .scrollable(true),
+                ),
+            )
+            .children(find_bar)
     }
 }
 
@@ -545,7 +824,7 @@ fn open_path(path: PathBuf, cx: &mut App) {
         let reader = showing(None).unwrap_or_else(|| new_window(cx));
         reader.update(cx, |reader, cx| {
             reader.path = Some(path);
-            reader.load_or_explain();
+            reader.load_or_explain(cx);
             cx.notify();
         });
     }
@@ -627,7 +906,11 @@ fn main() {
             KeyBinding::new("cmd-t", NextFont, None),
             KeyBinding::new("cmd-l", NextLineHeight, None),
             KeyBinding::new("cmd-e", ToggleEditor, None),
+            KeyBinding::new("cmd-shift-e", OpenExternally, None),
             KeyBinding::new("cmd-s", Save, None),
+            KeyBinding::new("cmd-f", Find, None),
+            KeyBinding::new("cmd-g", FindNext, None),
+            KeyBinding::new("cmd-shift-g", FindPrevious, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
@@ -646,6 +929,18 @@ fn main() {
         });
         cx.on_action(|_: &ToggleEditor, cx| {
             with_active_reader(cx, |reader, window, cx| reader.toggle_editor(window, cx))
+        });
+        cx.on_action(|_: &OpenExternally, cx| {
+            with_active_reader(cx, |reader, window, cx| reader.open_externally(window, cx))
+        });
+        cx.on_action(|_: &Find, cx| {
+            with_active_reader(cx, |reader, window, cx| reader.open_find(window, cx))
+        });
+        cx.on_action(|_: &FindNext, cx| {
+            with_active_reader(cx, |reader, _, cx| reader.step_find(true, cx))
+        });
+        cx.on_action(|_: &FindPrevious, cx| {
+            with_active_reader(cx, |reader, _, cx| reader.step_find(false, cx))
         });
         cx.on_action(|_: &Save, cx| {
             with_active_reader(cx, |reader, window, cx| reader.save(window, cx))
