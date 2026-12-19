@@ -26,6 +26,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "target/release/${BIN_NAME}" "$APP/Contents/MacOS/${BIN_NAME}"
 install -m 644 bundle/Info.plist "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# The command-line helper travels inside the app, so an update brings its own copy.
+install -m 755 scripts/mde "$APP/Contents/Resources/mde"
 
 # The app icon: macOS wants one .icns holding the image at each of these sizes.
 echo "==> Building icon from ${ICON_SRC}"

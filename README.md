@@ -10,7 +10,7 @@ Open a `.md` file from Finder and it is shown rendered, one window per file. The
 
 Cmd-E swaps the rendered view for a plain text editor on the same file. It is not meant for writing documents.
 
-Opening a document never makes a network request. Images are loaded only from disk, relative to the document's folder. Remote images and `data:` images are refused and show as a broken image with their alt text.
+Opening a document never makes a network request. Images are loaded only from disk, relative to the document's folder. Remote images and `data:` images are refused and show as a broken image with their alt text. The app only uses the network when you ask it to check for an update.
 
 YAML front-matter is shown as a code block above the document. Light or dark follows the system setting.
 
@@ -58,6 +58,8 @@ cargo run --release -- path/to/file.md
 
 ## Usage
 
+Everything in this table is also in the menu bar.
+
 | Key | What it does |
 | --- | --- |
 | Cmd-= or Cmd-+ | Bigger text |
@@ -74,6 +76,32 @@ cargo run --release -- path/to/file.md
 | Cmd-, | Settings |
 | Cmd-W | Close the window |
 | Cmd-Q | Quit |
+
+### From the terminal
+
+The app carries a small `mde` command. Link it into a folder on your PATH:
+
+```sh
+ln -s /Applications/MDERust.app/Contents/Resources/mde ~/.local/bin/mde
+```
+
+```sh
+mde notes.md other.md          # open files
+git log -5 | mde               # show piped Markdown, titled from its first line
+some-command | mde "My title"  # the same, with a title of your own
+mde version
+mde self-update
+```
+
+Piped text is written to a temporary file under `$TMPDIR/mde-pipes`, which macOS clears out from time to time. `MDE_APP` points the command at a different copy of the app, such as `build/MDERust.app`.
+
+### Updating
+
+Choose Check for Updates in the app menu, or run `mde self-update`. The app never checks by itself.
+
+An update is downloaded from this repository's releases, checked against the release's checksum and started once to make sure this Mac will run it, and only then swapped in for the current app. Quit and reopen the app to use the new version. `mde self-update --check` only reports: it exits with 0 if you are up to date, 1 if there is a newer release and 2 if it could not find out.
+
+A copy built from source does not update itself. It tells you which release is out, and you update it with `git pull` and `./build.sh`.
 
 ### Settings
 
@@ -117,7 +145,7 @@ To choose the editor yourself, use "Choose an app" in the settings window.
 
 ## Contributing
 
-Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` first. There are no automated tests yet.
+Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater only.
 
 ## Licence
 
