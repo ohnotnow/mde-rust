@@ -24,9 +24,9 @@ So far it has only been built and run on macOS.
 
 ## Getting started
 
-Clone the repository, then:
-
 ```sh
+git clone https://github.com/ohnotnow/mde-rust.git
+cd mde-rust
 ./build.sh
 open build/MDERust.app
 ```
@@ -90,3 +90,7 @@ To choose the editor yourself, add its name or the path to the app to the settin
 ## Contributing
 
 Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` first. There are no automated tests yet.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
