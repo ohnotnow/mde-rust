@@ -28,6 +28,12 @@ install -m 644 bundle/Info.plist "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # The command-line helper travels inside the app, so an update brings its own copy.
 install -m 755 scripts/mde "$APP/Contents/Resources/mde"
+# So do the licences of the Zed themes that are built into the app.
+mkdir -p "$APP/Contents/Resources/licences"
+for licence in themes/zed/*/LICENSE; do
+    family="$(basename "$(dirname "$licence")")"
+    install -m 644 "$licence" "$APP/Contents/Resources/licences/zed-theme-${family}.txt"
+done
 
 # The app icon: macOS wants one .icns holding the image at each of these sizes.
 echo "==> Building icon from ${ICON_SRC}"

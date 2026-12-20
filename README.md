@@ -121,13 +121,15 @@ The last position is kept in `window.json` beside the settings file. If the scre
 
 ### Themes
 
-Colours come from a theme. Two are built in, `uog light` and `uog dark`, and the one that matches the system's light or dark setting is used.
+Colours come from a theme. The app starts with its own pair, `uog light` and `uog dark`, and also has the themes that come with Zed built in: One, Ayu and Gruvbox, each in light and dark versions.
 
-To add more, use "Add a theme" in the settings window, then pick the theme for light mode and for dark mode from the lists there. The file is copied into a `themes` folder beside the settings file.
+Choose one theme for light mode and one for dark mode in the settings window, and the one that matches the system's light or dark setting is used. Both lists hold every theme and can be searched by typing, so choosing the same theme in both keeps it on whatever the system is set to.
 
-Theme files are in GPUI Kit's theme format, and [its repository has a folder of ready-made ones](https://github.com/longbridge/gpui-kit/tree/main/themes). `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The themes folder is watched, so saving a file there updates the open windows. Zed themes cannot be added yet.
+To add more, use "Add a theme" in the settings window and choose a Zed theme file. It is converted and kept in a `themes` folder beside the settings file. Zed names colours after the parts of a code editor, so the page, text, links, tables and controls are matched to the nearest of them, and GPUI Kit works out the rest.
 
-A file that defines a theme called `uog light` or `uog dark` replaces the built-in one. A theme file that cannot be read is ignored, and so far that is only reported on the app's error output.
+Files in GPUI Kit's own theme format can be added the same way, and [its repository has a folder of ready-made ones](https://github.com/longbridge/gpui-kit/tree/main/themes). `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The themes folder is watched, so saving a file there updates the open windows.
+
+A file that defines a theme with the same name as a built-in one replaces it. A theme file that cannot be read is ignored, and so far that is only reported on the app's error output.
 
 ### Finding text
 
@@ -153,10 +155,12 @@ To choose the editor yourself, use "Choose an app" in the settings window.
 
 ## Contributing
 
-Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater only.
+Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater and the Zed theme conversion.
 
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+The One, Ayu and Gruvbox themes in `themes/zed` are copied unchanged from [Zed's repository](https://github.com/zed-industries/zed/tree/main/assets/themes) (commit `eadffde`). They stay under their own MIT licences, which are beside them and are included in the app.
 
 

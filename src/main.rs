@@ -1,6 +1,6 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use futures::{channel::mpsc, StreamExt};
@@ -13,7 +13,7 @@ use gpui_kit::component::text::{
     MarkdownExtensions, RangeHighlight, RenderedText, TextView, TextViewState, TextViewStyle,
 };
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Theme, ThemeRegistry, ThemeSet,
+    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry, ThemeSet,
     WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,6 +21,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 mod update;
+mod zed_theme;
 
 actions!(
     reader,
@@ -83,9 +84,27 @@ const KNOWN_EDITORS: [&str; 9] = [
 ];
 // Find stops counting here: past this, more highlights only slow the window down.
 const MAX_MATCHES: usize = 1000;
-// The themes built into the app: University of Glasgow colours, light and dark.
-const BUNDLED_THEMES: &str = include_str!("../themes/uog.json");
-const BUNDLED_THEME_NAMES: [&str; 2] = ["uog light", "uog dark"];
+// The app's own themes, which it starts with: University of Glasgow colours, light and dark.
+const UOG_THEMES: &str = include_str!("../themes/uog.json");
+const UOG_THEME_NAMES: [&str; 2] = ["uog light", "uog dark"];
+/// Every theme file built into the app, as the theme registry reads it, with the names of
+/// the themes in it: the app's own pair, then the themes that come with Zed.
+static BUNDLED_THEMES: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
+    let zed = zed_theme::BUNDLED.iter().map(|file| {
+        let file = serde_json::from_str(file).expect("a built-in Zed theme is JSON");
+        zed_theme::convert(&file).to_string()
+    });
+    std::iter::once(UOG_THEMES.to_string())
+        .chain(zed)
+        .map(|file| {
+            let themes = serde_json::from_str::<ThemeSet>(&file)
+                .expect("a built-in theme can be read")
+                .themes;
+            let names = themes.iter().map(|theme| theme.name.to_string()).collect();
+            (file, names)
+        })
+        .collect()
+});
 // How often an open document is checked for changes on disk.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
 // How long a window has to stay still before its place is saved: a drag reports every step.
@@ -124,8 +143,8 @@ impl Default for Settings {
             font: FONTS[0].into(),
             line_height: LINE_HEIGHTS[0],
             external_editor: None,
-            light_theme: BUNDLED_THEME_NAMES[0].into(),
-            dark_theme: BUNDLED_THEME_NAMES[1].into(),
+            light_theme: UOG_THEME_NAMES[0].into(),
+            dark_theme: UOG_THEME_NAMES[1].into(),
             new_windows: Placement::default(),
         }
     }
@@ -297,16 +316,18 @@ fn watch_themes(cx: &mut App) {
 /// theme leaves the built-in theme for that appearance in place.
 fn apply_themes(cx: &mut App) {
     let known = |cx: &App, name: &str| ThemeRegistry::global(cx).themes().contains_key(name);
-    if BUNDLED_THEME_NAMES.iter().any(|name| !known(cx, name)) {
-        // A theme of the same name in the themes folder is kept in preference to this one.
-        ThemeRegistry::global_mut(cx)
-            .load_themes_from_str(BUNDLED_THEMES)
-            .expect("the built-in themes are valid");
-        assert!(
-            BUNDLED_THEME_NAMES.iter().all(|name| known(cx, name)),
-            "the built-in themes have the names the app looks for"
-        );
+    for (file, names) in BUNDLED_THEMES.iter() {
+        if names.iter().any(|name| !known(cx, name)) {
+            // A theme of the same name in the themes folder is kept in preference to this one.
+            ThemeRegistry::global_mut(cx)
+                .load_themes_from_str(file)
+                .expect("the built-in themes are valid");
+        }
     }
+    assert!(
+        UOG_THEME_NAMES.iter().all(|name| known(cx, name)),
+        "the built-in themes have the names the app looks for"
+    );
 
     let registry = ThemeRegistry::global(cx);
     for failed in registry.failed_files() {
@@ -318,19 +339,23 @@ fn apply_themes(cx: &mut App) {
     }
     let settings = cx.global::<Settings>();
     let wanted = [
-        BUNDLED_THEME_NAMES[0],
-        BUNDLED_THEME_NAMES[1],
-        settings.light_theme.as_str(),
-        settings.dark_theme.as_str(),
+        (UOG_THEME_NAMES[0], ThemeMode::Light),
+        (UOG_THEME_NAMES[1], ThemeMode::Dark),
+        (settings.light_theme.as_str(), ThemeMode::Light),
+        (settings.dark_theme.as_str(), ThemeMode::Dark),
     ];
     let themes: Vec<_> = wanted
-        .iter()
-        .filter_map(|name| {
-            let theme = registry.themes().get(*name).cloned();
-            if theme.is_none() {
+        .into_iter()
+        .filter_map(|(name, mode)| {
+            let Some(theme) = registry.themes().get(name) else {
                 eprintln!("mde: no theme called {name:?}, using the built-in one");
-            }
-            theme
+                return None;
+            };
+            // A theme is used for the appearance the settings give it, whichever it was
+            // made for: that is how one theme can be kept on in both.
+            let mut theme = (**theme).clone();
+            theme.mode = mode;
+            Some(std::rc::Rc::new(theme))
         })
         .collect();
     Theme::update(cx, |theme| {
@@ -351,14 +376,14 @@ fn import_theme(path: &Path) -> Result<String, String> {
         .ok_or("That is not a file")?;
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("Could not read {name}: {error}"))?;
-    // A Zed theme has the same outline, so it has to be recognised before parsing.
-    let is_zed = serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|json| json["themes"][0]["style"].is_object());
-    if is_zed {
-        return Err(format!(
-            "{name} is a Zed theme. Adding those is not built yet."
-        ));
-    }
+    // A Zed theme has the same outline, so it has to be recognised before parsing. It is
+    // kept in this app's format.
+    let text = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(json) if zed_theme::is_zed(&json) => {
+            serde_json::to_string_pretty(&zed_theme::convert(&json)).expect("JSON can be written")
+        }
+        _ => text,
+    };
     let themes = serde_json::from_str::<ThemeSet>(&text)
         .map_err(|error| format!("{name} is not a theme this app can read: {error}"))?
         .themes;
@@ -371,7 +396,7 @@ fn import_theme(path: &Path) -> Result<String, String> {
         return Err(format!("A theme file called {name} has already been added"));
     }
     std::fs::create_dir_all(&folder)
-        .and_then(|_| std::fs::copy(path, &target))
+        .and_then(|_| std::fs::write(&target, text))
         .map_err(|error| format!("Could not add {name}: {error}"))?;
     let names: Vec<_> = themes.iter().map(|theme| theme.name.to_string()).collect();
     Ok(format!("Added {}", names.join(", ")))
@@ -1040,12 +1065,14 @@ struct SettingsWindow(Option<AnyWindowHandle>);
 
 impl Global for SettingsWindow {}
 
-/// The names of the loaded themes for light or for dark appearance.
+/// The names of every loaded theme, with those made for dark appearance first if `dark`,
+/// and those made for light first if not.
 fn theme_names(dark: bool, cx: &App) -> Vec<String> {
-    ThemeRegistry::global(cx)
-        .sorted_themes()
+    let mut themes = ThemeRegistry::global(cx).sorted_themes();
+    // The sort keeps the order within each half.
+    themes.sort_by_key(|theme| theme.mode.is_dark() != dark);
+    themes
         .into_iter()
-        .filter(|theme| theme.mode.is_dark() == dark)
         .map(|theme| theme.name.to_string())
         .collect()
 }
@@ -1057,17 +1084,20 @@ impl SettingsView {
         fonts.dedup();
         fonts.insert(0, SYSTEM_FONT_NAME.into());
         let spacings = LINE_HEIGHT_NAMES.map(String::from).to_vec();
-        let list = |items: Vec<String>, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| SelectState::new(SearchableVec::new(items), None, window, cx))
-        };
-        // There can be hundreds of fonts, so this list can be searched by typing.
-        let font = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(fonts), None, window, cx).searchable(true)
-        });
-        let line_height = list(spacings, window, cx);
-        let light_theme = list(Vec::new(), window, cx);
-        let dark_theme = list(Vec::new(), window, cx);
-        let new_windows = list(PLACEMENT_NAMES.map(String::from).to_vec(), window, cx);
+        // A list that can be long can be searched by typing: there can be hundreds of fonts.
+        let list =
+            |items: Vec<String>, searchable: bool, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    SelectState::new(SearchableVec::new(items), None, window, cx)
+                        .searchable(searchable)
+                })
+            };
+        let font = list(fonts, true, window, cx);
+        let line_height = list(spacings, false, window, cx);
+        let light_theme = list(Vec::new(), true, window, cx);
+        let dark_theme = list(Vec::new(), true, window, cx);
+        let placements = PLACEMENT_NAMES.map(String::from).to_vec();
+        let new_windows = list(placements, false, window, cx);
 
         // Each list saves its setting when something is picked from it.
         let picked = |list: &Entity<Choices>,
@@ -1165,7 +1195,6 @@ impl SettingsView {
             .map(|index| PLACEMENT_NAMES[index].to_string());
         let (light, dark) = (settings.light_theme.clone(), settings.dark_theme.clone());
         let (lights, darks) = (theme_names(false, cx), theme_names(true, cx));
-
         self.font
             .update(cx, |list, cx| list.set_selected_value(&font, window, cx));
         if let Some(spacing) = spacing {
@@ -1366,7 +1395,10 @@ impl Render for SettingsView {
                         .child(row("In dark mode", None, list(&self.dark_theme)))
                         .child(row(
                             "Add a theme",
-                            Some("Adds the colour themes in a file to the lists above".into()),
+                            Some(
+                                "Adds the colour themes in a Zed theme file to the lists above"
+                                    .into(),
+                            ),
                             add_theme,
                         )),
                 )
