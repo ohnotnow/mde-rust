@@ -481,6 +481,51 @@ fn import_theme(path: &Path) -> Result<String, String> {
     Ok(format!("Added {}", names.join(", ")))
 }
 
+/// The theme files that have been added, each with the names of the themes it holds.
+fn added_themes(cx: &App) -> Vec<(PathBuf, Vec<String>)> {
+    let registry = ThemeRegistry::global(cx);
+    let mut files = std::collections::BTreeMap::<PathBuf, Vec<String>>::new();
+    for theme in registry.sorted_themes() {
+        if let Some(file) = registry.theme_path(&theme.name) {
+            files
+                .entry(file.to_path_buf())
+                .or_default()
+                .push(theme.name.to_string());
+        }
+    }
+    files.into_iter().collect()
+}
+
+/// Deletes an added theme file, whose themes are `names`. The watcher then drops them from
+/// the lists. A setting that used one of them goes back to the app's own theme, unless a
+/// built-in theme has the same name and takes its place. Returns a sentence for the user
+/// either way.
+fn remove_theme(file: &Path, names: &[String], cx: &mut App) -> Result<String, String> {
+    let listed = names.join(", ");
+    std::fs::remove_file(file).map_err(|error| format!("Could not remove {listed}: {error}"))?;
+    let gone = |name: &String| {
+        names.contains(name)
+            && !BUNDLED_THEMES
+                .iter()
+                .any(|(_, built_in)| built_in.contains(name))
+    };
+    let settings = cx.global::<Settings>();
+    let (light, dark) = (gone(&settings.light_theme), gone(&settings.dark_theme));
+    if light || dark {
+        let own = Settings::default();
+        change(cx, |settings| {
+            if light {
+                settings.light_theme = own.light_theme;
+            }
+            if dark {
+                settings.dark_theme = own.dark_theme;
+            }
+        });
+        apply_themes(cx);
+    }
+    Ok(format!("Removed {listed}"))
+}
+
 fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let settings = cx.global_mut::<Settings>();
     f(settings);
@@ -1346,18 +1391,57 @@ impl SettingsView {
                 Ok(Err(error)) => Err(format!("Could not show the file chooser: {error}")),
                 Err(error) => Err(format!("Could not show the file chooser: {error}")),
             };
-            let note = match outcome {
-                Ok(message) => Notification::success(message),
-                Err(message) => {
-                    eprintln!("mde: {message}");
-                    Notification::error(message).autohide(false)
-                }
-            };
             // Fails only if the window has closed, when there is nowhere to show it.
-            cx.update(|window, cx| window.push_notification(note, cx))
+            cx.update(|window, cx| window.push_notification(outcome_note(outcome), cx))
                 .ok();
         })
         .detach();
+    }
+
+    /// Asks whether to remove the themes that were added from `file`, and removes them on
+    /// a yes.
+    fn confirm_remove(
+        &mut self,
+        file: PathBuf,
+        names: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file_name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Remove {}?", names.join(", ")),
+            Some(&format!(
+                "The app's copy of {file_name} is deleted. You can add the file again later."
+            )),
+            &["Remove", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            cx.update(|window, cx| {
+                let outcome = remove_theme(&file, &names, cx);
+                window.push_notification(outcome_note(outcome), cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The message that tells the user how something went. A failure stays up until dismissed.
+fn outcome_note(outcome: Result<String, String>) -> Notification {
+    match outcome {
+        Ok(message) => Notification::success(message),
+        Err(message) => {
+            eprintln!("mde: {message}");
+            Notification::error(message).autohide(false)
+        }
     }
 }
 
@@ -1391,7 +1475,7 @@ impl Render for SettingsView {
 
         // One setting: what it is on the left, the control that changes it on the right.
         let row =
-            |title: &'static str, about: Option<String>, control: AnyElement| {
+            |title: SharedString, about: Option<String>, control: AnyElement| {
                 h_flex()
                     .w_full()
                     .justify_between()
@@ -1447,6 +1531,26 @@ impl Render for SettingsView {
                 view.choose_file("Add theme", |path, _| import_theme(path), window, cx)
             }))
             .into_any_element();
+        // One row for each theme file that has been added, to take it away again.
+        let added: Vec<_> = added_themes(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (file, names))| {
+                let title = names.join(", ");
+                let from = file
+                    .file_name()
+                    .map(|name| format!("Added from {}", name.to_string_lossy()));
+                let remove = Button::new(("remove-theme", index))
+                    .label("Remove")
+                    .accessibility_label(format!("Remove {title}"))
+                    .outline()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.confirm_remove(file.clone(), names.clone(), window, cx)
+                    }))
+                    .into_any_element();
+                row(title.into(), from, remove)
+            })
+            .collect();
         let choose_editor = h_flex()
             .gap_2()
             .child(
@@ -1485,30 +1589,31 @@ impl Render for SettingsView {
                 .gap_6()
                 .child(
                     group("Text")
-                        .child(row("Text size", None, text_size))
-                        .child(row("Font", None, list(&self.font)))
-                        .child(row("Line spacing", None, list(&self.line_height))),
+                        .child(row("Text size".into(), None, text_size))
+                        .child(row("Font".into(), None, list(&self.font)))
+                        .child(row("Line spacing".into(), None, list(&self.line_height))),
                 )
                 .child(
                     group("Colours")
-                        .child(row("In light mode", None, list(&self.light_theme)))
-                        .child(row("In dark mode", None, list(&self.dark_theme)))
+                        .child(row("In light mode".into(), None, list(&self.light_theme)))
+                        .child(row("In dark mode".into(), None, list(&self.dark_theme)))
                         .child(row(
-                            "Add a theme",
+                            "Add a theme".into(),
                             Some(
                                 "Adds the colour themes in a Zed theme file to the lists above"
                                     .into(),
                             ),
                             add_theme,
-                        )),
+                        ))
+                        .children(added),
                 )
                 .child(group("Windows").child(row(
-                    "New windows open",
+                    "New windows open".into(),
                     None,
                     list(&self.new_windows),
                 )))
                 .child(group("Editing").child(row(
-                    "Open in another editor",
+                    "Open in another editor".into(),
                     Some(format!("Shift-Cmd-E opens the file in {editor}")),
                     choose_editor,
                 ))),

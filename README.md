@@ -136,6 +136,8 @@ To add more, use "Add a theme" in the settings window and choose a Zed theme fil
 
 Files in GPUI Kit's own theme format can be added the same way, and [its repository has a folder of ready-made ones](https://github.com/longbridge/gpui-kit/tree/main/themes). `themes/uog.json` in this repository is a short example: any colour it leaves out falls back to GPUI Kit's default. The themes folder is watched, so saving a file there updates the open windows.
 
+Each file you have added is listed under "Add a theme" with a Remove button. Removing one deletes the app's copy of the file, after asking, and a mode that was using one of its themes goes back to the app's own.
+
 A file that defines a theme with the same name as a built-in one replaces it. A theme file that cannot be read is ignored, and so far that is only reported on the app's error output.
 
 ### Finding text
