@@ -33,6 +33,7 @@ themes/uog.json        the app's own light and dark themes
 themes/zed/            Zed's One, Ayu and Gruvbox themes with their licences, unchanged
 bundle/Info.plist      the app's identity and the file types it opens
 scripts/mde            the command-line helper, shipped inside the app
+scripts/release-notes.sh   prints one release's section of CHANGELOG.md, for the release workflow
 build.sh               builds and ad-hoc signs build/MDERust.app
 .github/workflows/release.yml   builds, tests and publishes a release when a tag is pushed
 ```
@@ -80,7 +81,7 @@ Text piped to `mde` is written under `$TMPDIR/mde-pipes` by scripts/mde and is l
 
 ## Releasing
 
-Pushing a tag such as `1.2.3` runs .github/workflows/release.yml. It stamps the tag into bundle/Info.plist, runs the tests, builds with `MDE_VERSION` set to the tag, zips the app and publishes it with a `SHA256SUMS` file. The app compares its own version with the latest release to offer an update, and checks a download against that checksum. A build without `MDE_VERSION` calls itself `dev` and does not update itself.
+Pushing a tag such as `1.2.3` runs .github/workflows/release.yml. It takes that release's section out of CHANGELOG.md with scripts/release-notes.sh and stops if there is none. Then it stamps the tag into bundle/Info.plist, runs the tests, builds with `MDE_VERSION` set to the tag, zips the app and publishes it with a `SHA256SUMS` file and the changelog section as its notes. `mde self-update` prints those notes before it installs. The app compares its own version with the latest release to offer an update, and checks a download against that checksum. A build without `MDE_VERSION` calls itself `dev` and does not update itself.
 
 ## Local Development
 
