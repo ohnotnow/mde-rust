@@ -689,3 +689,43 @@ fn drop_target(cx: &App) -> Div {
             });
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{find_matches, MAX_MATCHES};
+
+    #[test]
+    fn every_place_the_text_occurs_is_found_whatever_its_case() {
+        assert_eq!(
+            find_matches("Save, then save AGAIN: SAVE", "save"),
+            [0..4, 11..15, 23..27]
+        );
+    }
+
+    #[test]
+    fn matches_do_not_overlap() {
+        assert_eq!(find_matches("aaaaa", "aa"), [0..2, 2..4]);
+    }
+
+    #[test]
+    fn nothing_to_look_for_finds_nothing() {
+        assert!(find_matches("some text", "").is_empty());
+        assert!(find_matches("", "text").is_empty());
+        assert!(find_matches("short", "much longer than the text").is_empty());
+    }
+
+    #[test]
+    fn accented_letters_match_only_in_the_same_case() {
+        let text = "Café, CAFÉ, café";
+        let found = find_matches(text, "café");
+        // Each match can be cut out of the text: it starts and ends between characters.
+        let words: Vec<_> = found.iter().map(|range| &text[range.clone()]).collect();
+        assert_eq!(words, ["Café", "café"]);
+    }
+
+    #[test]
+    fn counting_stops_at_the_limit() {
+        let text = "a".repeat(MAX_MATCHES + 50);
+        assert_eq!(find_matches(&text, "a").len(), MAX_MATCHES);
+    }
+}

@@ -466,3 +466,18 @@ pub(crate) fn open_settings(cx: &mut App) {
     })
     .detach_and_log_err(cx);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::editor_name;
+
+    #[test]
+    fn an_app_is_shown_by_its_name_alone() {
+        assert_eq!(
+            editor_name("/Applications/Visual Studio Code.app"),
+            "Visual Studio Code"
+        );
+        assert_eq!(editor_name("Zed.app"), "Zed");
+        assert_eq!(editor_name("BBEdit"), "BBEdit");
+    }
+}

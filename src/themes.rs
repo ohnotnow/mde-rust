@@ -98,9 +98,16 @@ pub(crate) fn apply_themes(cx: &mut App) {
     Theme::sync_system_appearance(None, cx);
 }
 
-/// Copies a theme file into the themes folder, where the watcher picks it up. Returns a
+/// Adds a theme file to the themes folder, where the watcher picks it up. Returns a
 /// sentence for the user either way.
 pub(crate) fn import_theme(path: &Path) -> Result<String, String> {
+    let folder = Settings::themes_folder().ok_or("There is nowhere to keep themes")?;
+    add_theme_file(path, &folder)
+}
+
+/// Copies the theme file at `path` into `folder`, unless it is not a theme or one of that
+/// name is already there.
+fn add_theme_file(path: &Path, folder: &Path) -> Result<String, String> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -121,12 +128,11 @@ pub(crate) fn import_theme(path: &Path) -> Result<String, String> {
     if themes.is_empty() {
         return Err(format!("{name} has no themes in it"));
     }
-    let folder = Settings::themes_folder().ok_or("There is nowhere to keep themes")?;
     let target = folder.join(&name);
     if target.exists() {
         return Err(format!("A theme file called {name} has already been added"));
     }
-    std::fs::create_dir_all(&folder)
+    std::fs::create_dir_all(folder)
         .and_then(|_| std::fs::write(&target, text))
         .map_err(|error| format!("Could not add {name}: {error}"))?;
     let names: Vec<_> = themes.iter().map(|theme| theme.name.to_string()).collect();
@@ -188,4 +194,103 @@ pub(crate) fn theme_names(dark: bool, cx: &App) -> Vec<String> {
         .into_iter()
         .map(|theme| theme.name.to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::component::ThemeSet;
+
+    use super::{add_theme_file, UOG_THEMES};
+    use crate::{zed_theme, TestFolder};
+
+    /// Writes `text` as a file called `name`, as if the user had it somewhere, and returns
+    /// where it is and the themes folder to add it to.
+    fn chosen(folder: &TestFolder, name: &str, text: &str) -> (PathBuf, PathBuf) {
+        let from = folder.path().join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join(name), text).unwrap();
+        (from.join(name), folder.path().join("themes"))
+    }
+
+    #[test]
+    fn a_theme_file_in_this_apps_format_is_copied_as_it_is() {
+        let folder = TestFolder::new("theme-own");
+        let (file, themes) = chosen(&folder, "mine.json", UOG_THEMES);
+        assert_eq!(
+            add_theme_file(&file, &themes),
+            Ok("Added uog light, uog dark".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(themes.join("mine.json")).unwrap(),
+            UOG_THEMES
+        );
+    }
+
+    #[test]
+    fn a_zed_theme_file_is_converted_as_it_is_added() {
+        let folder = TestFolder::new("theme-zed");
+        let (file, themes) = chosen(&folder, "one.json", zed_theme::BUNDLED[0]);
+        assert_eq!(
+            add_theme_file(&file, &themes),
+            Ok("Added One Dark, One Light".into())
+        );
+        let kept = std::fs::read_to_string(themes.join("one.json")).unwrap();
+        assert!(!zed_theme::is_zed(&serde_json::from_str(&kept).unwrap()));
+        assert_eq!(
+            serde_json::from_str::<ThemeSet>(&kept)
+                .unwrap()
+                .themes
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_file_with_the_name_of_one_already_added_is_refused_and_the_first_is_kept() {
+        let folder = TestFolder::new("theme-twice");
+        let (file, themes) = chosen(&folder, "one.json", UOG_THEMES);
+        add_theme_file(&file, &themes).unwrap();
+        std::fs::write(&file, zed_theme::BUNDLED[0]).unwrap();
+        assert_eq!(
+            add_theme_file(&file, &themes),
+            Err("A theme file called one.json has already been added".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(themes.join("one.json")).unwrap(),
+            UOG_THEMES
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_theme_is_refused_and_nothing_is_kept() {
+        let folder = TestFolder::new("theme-not");
+        let (file, themes) = chosen(&folder, "notes.txt", "Remember the milk");
+        let refused = add_theme_file(&file, &themes).unwrap_err();
+        assert!(
+            refused.starts_with("notes.txt is not a theme this app can read"),
+            "{refused}"
+        );
+        assert!(!themes.exists());
+    }
+
+    #[test]
+    fn a_theme_file_with_no_themes_in_it_is_refused() {
+        let folder = TestFolder::new("theme-empty");
+        let (file, themes) = chosen(&folder, "empty.json", r#"{"name": "Empty", "themes": []}"#);
+        assert_eq!(
+            add_theme_file(&file, &themes),
+            Err("empty.json has no themes in it".into())
+        );
+        assert!(!themes.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported() {
+        let folder = TestFolder::new("theme-missing");
+        let themes = folder.path().join("themes");
+        let refused = add_theme_file(&folder.path().join("gone.json"), &themes).unwrap_err();
+        assert!(refused.starts_with("Could not read gone.json"), "{refused}");
+    }
 }

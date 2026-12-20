@@ -379,17 +379,15 @@ mod tests {
     /// A folder holding an installed app that says "old", and a release (served from
     /// disk) whose app says "new".
     struct Fixture {
-        root: PathBuf,
+        root: crate::TestFolder,
         app: PathBuf,
         release: Release,
     }
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("mde-update-{name}-{}", std::process::id()));
-            // Left over only if an earlier run of this test was killed.
-            let _ = std::fs::remove_dir_all(&root);
+            let folder = crate::TestFolder::new(&format!("update-{name}"));
+            let root = folder.path();
             let write_app = |folder: &Path, says: &str| {
                 let binary = folder.join(APP_NAME).join(BINARY);
                 std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
@@ -417,7 +415,7 @@ mod tests {
                     zip_url: url(&zip),
                     sums_url: url(&sums),
                 },
-                root,
+                root: folder,
             }
         }
 
@@ -433,12 +431,6 @@ mod tests {
                 .collect();
             names.sort();
             names
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
@@ -458,7 +450,7 @@ mod tests {
     #[test]
     fn a_download_that_fails_its_checksum_is_not_installed() {
         let mut fixture = Fixture::new("checksum");
-        let sums = fixture.root.join("served").join(SUMS_NAME);
+        let sums = fixture.root.path().join("served").join(SUMS_NAME);
         std::fs::write(&sums, format!("{}  {ZIP_NAME}\n", "0".repeat(64))).unwrap();
         fixture.release.sums_url = Some(format!("file://{}", sums.display()));
         let error = install(&fixture.release, &fixture.app, |_| {

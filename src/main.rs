@@ -329,6 +329,32 @@ fn quit(cx: &mut App) {
     cx.quit();
 }
 
+/// A fresh, empty folder for a test to work in. It is removed when the test is done.
+#[cfg(test)]
+struct TestFolder(PathBuf);
+
+#[cfg(test)]
+impl TestFolder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("mde-test-{name}-{}", std::process::id()));
+        // Left over only if an earlier run of this test was killed.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a test folder can be made");
+        Self(folder)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn path_from_url(url: &str) -> Option<PathBuf> {
     url::Url::parse(url).ok()?.to_file_path().ok()
 }
@@ -463,4 +489,21 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next;
+
+    #[test]
+    fn the_next_option_follows_the_current_one_and_wraps_round() {
+        let options = ["a", "b", "c"];
+        assert_eq!(*next(&options, &"a"), "b");
+        assert_eq!(*next(&options, &"c"), "a");
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_option_gives_the_first() {
+        assert_eq!(*next(&[1.5, 1.8, 2.2], &9.9), 1.5);
+    }
 }
