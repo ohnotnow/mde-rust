@@ -6,7 +6,7 @@ It is a port of [mde](https://github.com/ohnotnow/mde), a Swift app that does th
 
 ## What it does
 
-Open a `.md` file from Finder and it is shown rendered, one window per file. The window reloads by itself when the file changes on disk.
+Open a `.md` file from Finder, with Cmd-O, or by dropping it on a window, and it is shown rendered, one window per file. The window reloads by itself when the file changes on disk.
 
 Cmd-E swaps the rendered view for a plain text editor on the same file. It is not meant for writing documents.
 
@@ -62,6 +62,7 @@ Everything in this table is also in the menu bar.
 
 | Key | What it does |
 | --- | --- |
+| Cmd-O | Open a document |
 | Cmd-= or Cmd-+ | Bigger text |
 | Cmd-- | Smaller text |
 | Cmd-0 | Text back to the default size |
@@ -76,6 +77,12 @@ Everything in this table is also in the menu bar.
 | Cmd-, | Settings |
 | Cmd-W | Close the window |
 | Cmd-Q | Quit |
+
+### Opening documents
+
+Cmd-O asks for one or more files. Dropping files on a document window opens them too, and the edge of the window lights up while a file is held over it. Each file gets its own window, and one that is already open is brought to the front instead.
+
+Open Recent in the File menu lists the last ten documents, newest first, each with the folder it is in. Clear Menu empties it. The list is kept in `recent.json` beside the settings file. Text piped to `mde` is not added to it.
 
 ### From the terminal
 
@@ -113,7 +120,7 @@ Opening a file that is already open brings its window forward.
 
 ### Where windows open
 
-A new window opens where the last one was left, at the same size. With a document already open, the next one opens a little down and right of it.
+A new window opens where the last one was left, at the same size. With a document already open, the next one opens a little down and right of it. Only moving or resizing a window changes the remembered place: opening a second document does not.
 
 "New windows open" in the settings window changes this to the centre of the screen, or to the left or right half of the screen, which leaves the other half free for a terminal. With a half chosen, every new window starts on that half, wherever the last one was moved to.
 
@@ -155,7 +162,7 @@ To choose the editor yourself, use "Choose an app" in the settings window.
 
 ## Contributing
 
-Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater and the Zed theme conversion.
+Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater, the Zed theme conversion and the list of recent documents.
 
 ## Licence
 

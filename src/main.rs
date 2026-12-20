@@ -20,8 +20,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+mod recent;
 mod update;
 mod zed_theme;
+
+use recent::Recent;
 
 actions!(
     reader,
@@ -31,6 +34,8 @@ actions!(
         ZoomReset,
         NextFont,
         NextLineHeight,
+        Open,
+        ClearRecent,
         ToggleEditor,
         OpenExternally,
         Save,
@@ -44,6 +49,13 @@ actions!(
         Quit
     ]
 );
+
+/// Opens one of the recent documents: the Open Recent menu holds one of these for each.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = reader, no_json)]
+struct OpenRecent {
+    path: PathBuf,
+}
 
 const DEFAULT_FONT_SIZE: f32 = 16.;
 const MIN_FONT_SIZE: f32 = 8.;
@@ -107,6 +119,8 @@ static BUNDLED_THEMES: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
 });
 // How often an open document is checked for changes on disk.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
+// How far down and right of the window in front a second document opens.
+const CASCADE_STEP: f32 = 25.;
 // How long a window has to stay still before its place is saved: a drag reports every step.
 const FRAME_SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -201,6 +215,33 @@ fn write_json(path: &Path, value: &impl Serialize) {
     }
 }
 
+impl Global for Recent {}
+
+/// The file the recent documents are kept in, beside the settings.
+fn recent_path() -> Option<PathBuf> {
+    Some(Settings::path()?.parent()?.join("recent.json"))
+}
+
+/// The recent documents as they were last saved, or none if that cannot be read.
+fn load_recent() -> Recent {
+    recent_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Changes the list of recent documents. If `f` says it changed, the list is saved and the
+/// menu that shows it is built again.
+fn change_recent(cx: &mut App, f: impl FnOnce(&mut Recent) -> bool) {
+    if !f(cx.global_mut::<Recent>()) {
+        return;
+    }
+    if let Some(path) = recent_path() {
+        write_json(&path, cx.global::<Recent>());
+    }
+    cx.set_menus(menus(cx.global::<Recent>()));
+}
+
 /// A screen's identifier, one that is still the same after a restart.
 fn display_uuid(display: &dyn PlatformDisplay) -> Option<String> {
     display.uuid().ok().map(|uuid| uuid.to_string())
@@ -263,13 +304,51 @@ impl LastFrame {
     }
 }
 
+/// A place a little down and right of the document window in front, with contents of the
+/// same size. Left to itself gpui does this from the size of the whole window, so each new
+/// window comes out taller by a title bar.
+fn cascaded(cx: &mut App) -> Option<(Bounds<Pixels>, DisplayId)> {
+    let front = cx.active_window();
+    let windows: Vec<_> = cx
+        .global::<Readers>()
+        .0
+        .iter()
+        .filter_map(|reader| reader.read(cx).window)
+        .collect();
+    // The newest document window when the one in front is not a document, such as Settings.
+    let window = windows
+        .iter()
+        .find(|window| Some(**window) == front)
+        .or(windows.last())?;
+    window
+        .update(cx, |_, window, cx| {
+            let WindowBounds::Windowed(frame) = window.window_bounds() else {
+                return None;
+            };
+            let display = window.display(cx)?;
+            let screen = display.visible_bounds();
+            let mut origin = frame.origin + point(px(CASCADE_STEP), px(CASCADE_STEP));
+            // Back to the left or the top edge rather than off the screen.
+            if origin.x + frame.size.width > screen.right() {
+                origin.x = screen.left();
+            }
+            if origin.y + frame.size.height > screen.bottom() {
+                origin.y = screen.top();
+            }
+            Some((Bounds::new(origin, window.viewport_size()), display.id()))
+        })
+        .ok()
+        .flatten()
+}
+
 /// Options for a document window, which opens where the settings say.
 fn document_window(cx: &mut App) -> WindowOptions {
+    let has_documents = !cx.global::<Readers>().0.is_empty();
     let placed = match cx.global::<Settings>().new_windows {
-        // Left to gpui: centred, or a little down and right of the window in front.
+        // A second document opens beside the one in front, so that it does not hide it.
+        Placement::Centre | Placement::LastUsed if has_documents => cascaded(cx),
+        // Left to gpui, which centres it.
         Placement::Centre => None,
-        // The same when a document is already open, so the new window does not hide it.
-        Placement::LastUsed if !cx.global::<Readers>().0.is_empty() => None,
         Placement::LastUsed => LastFrame::load().and_then(|frame| frame.placed(cx)),
         half @ (Placement::LeftHalf | Placement::RightHalf) => {
             // The screen the window in front is on, or the main one when there is none.
@@ -285,7 +364,7 @@ fn document_window(cx: &mut App) -> WindowOptions {
             display.map(|display| {
                 // The screen without the menu bar and the Dock.
                 let mut area = display.visible_bounds();
-                area.size.width = area.size.width * 0.5;
+                area.size.width *= 0.5;
                 if half == Placement::RightHalf {
                     area.origin.x += area.size.width;
                 }
@@ -980,10 +1059,7 @@ impl Render for Reader {
             editing.confirming_discard &= warning_focused;
         }
         if let Some(editing) = &self.editing {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
+            return drop_target(cx)
                 .text_size(px(font_size))
                 .child(
                     div()
@@ -1013,10 +1089,12 @@ impl Render for Reader {
             .font_family(font)
             .line_height(relative(line_height));
 
-        let window_content = div().size_full().flex().flex_col();
+        let window_content = drop_target(cx);
         if self.path.is_none() {
-            return window_content
-                .child(page.child("No document open. Open a Markdown file with MDE from Finder."));
+            return window_content.child(page.child(
+                "No document open. Choose Open from the File menu, or drop a Markdown file on \
+                 this window.",
+            ));
         }
 
         let base = self
@@ -1045,6 +1123,28 @@ impl Render for Reader {
             )
             .children(find_bar)
     }
+}
+
+/// What fills a document window. Files dropped on it are opened as they would be from
+/// Finder, and its edge lights up while a file is held over it.
+fn drop_target(cx: &App) -> Div {
+    let lit = cx.theme().ring;
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .border_4()
+        .border_color(gpui_kit::transparent_black())
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(lit))
+        .on_drop(|dropped: &ExternalPaths, _, cx| {
+            let paths = dropped.paths().to_vec();
+            // The window is mid-update here, and opening may need to update it.
+            cx.defer(move |cx| {
+                for path in paths.into_iter().filter(|path| path.is_file()) {
+                    open_path(path, cx);
+                }
+            });
+        })
 }
 
 type Choices = SelectState<SearchableVec<String>>;
@@ -1641,8 +1741,22 @@ fn open_about(check: bool, cx: &mut App) {
 }
 
 /// The menu bar. Every item is an action that also has a key or a button elsewhere.
-fn menus() -> Vec<Menu> {
+fn menus(recent: &Recent) -> Vec<Menu> {
     use gpui_kit::component::input;
+    let home = dirs::home_dir();
+    let mut recent_items: Vec<MenuItem> = recent
+        .paths()
+        .iter()
+        .map(|path| {
+            let path = path.clone();
+            MenuItem::action(recent::label(&path, home.as_deref()), OpenRecent { path })
+        })
+        .collect();
+    let none = recent_items.is_empty();
+    if !none {
+        recent_items.push(MenuItem::separator());
+    }
+    recent_items.push(MenuItem::action("Clear Menu", ClearRecent).disabled(none));
     vec![
         Menu::new("MDE Rust").items([
             MenuItem::action("About MDE Rust", About),
@@ -1653,6 +1767,9 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Quit MDE Rust", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Open…", Open),
+            MenuItem::submenu(Menu::new("Open Recent").items(recent_items)),
+            MenuItem::separator(),
             MenuItem::action("Edit or Stop Editing", ToggleEditor),
             MenuItem::action("Save", Save),
             MenuItem::action("Open in Another Editor", OpenExternally),
@@ -1717,6 +1834,7 @@ impl Global for Readers {}
 
 fn new_window(cx: &mut App) -> Entity<Reader> {
     let options = document_window(cx);
+    let opened_at = options.window_bounds.map(|bounds| bounds.get_bounds());
     let reader = cx.new(|cx| {
         // Watch the file for as long as the window lives.
         cx.spawn(async move |reader: WeakEntity<Reader>, cx| loop {
@@ -1748,10 +1866,15 @@ fn new_window(cx: &mut App) -> Entity<Reader> {
         content.update(cx, |reader, cx| {
             reader.window = Some(window.window_handle());
             // Where the window is moved or resized to is where the next one opens.
-            cx.observe_window_bounds(window, |reader, window, cx| {
+            cx.observe_window_bounds(window, move |reader, window, cx| {
                 let Some(frame) = LastFrame::of(window, cx) else {
                     return;
                 };
+                // Opening a window is not moving it. Without this, each second document
+                // would shift where the next launch opens.
+                if Some(frame.bounds) == opened_at {
+                    return;
+                }
                 reader.frame_save = Some(cx.spawn(async move |_, cx| {
                     cx.background_executor().timer(FRAME_SAVE_DELAY).await;
                     frame.save();
@@ -1775,6 +1898,11 @@ fn new_window(cx: &mut App) -> Entity<Reader> {
 fn open_path(path: PathBuf, cx: &mut App) {
     let path = std::fs::canonicalize(&path).unwrap_or(path);
     eprintln!("mde: opening {}", path.display());
+    // A file that is no longer there is not one to offer again.
+    change_recent(cx, |recent| match path.is_file() {
+        true => recent.note(&path),
+        false => recent.forget(&path),
+    });
     let readers = cx.global::<Readers>().0.clone();
     let showing = |wanted: Option<&PathBuf>| {
         readers
@@ -1798,6 +1926,28 @@ fn open_path(path: PathBuf, cx: &mut App) {
         });
     }
     cx.activate(true);
+}
+
+/// Asks which documents to open, and opens each one chosen.
+fn choose_documents(cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    cx.spawn(async move |cx| match chosen.await {
+        Ok(Ok(Some(paths))) => cx.update(|cx| {
+            for path in paths {
+                open_path(path, cx);
+            }
+        }),
+        // The file chooser was cancelled.
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => eprintln!("mde: could not show the file chooser: {error}"),
+        Err(error) => eprintln!("mde: could not show the file chooser: {error}"),
+    })
+    .detach();
 }
 
 /// Runs `f` on the front window's reader once the current update has finished. An action
@@ -1875,6 +2025,7 @@ fn main() {
             KeyBinding::new("cmd-0", ZoomReset, None),
             KeyBinding::new("cmd-t", NextFont, None),
             KeyBinding::new("cmd-l", NextLineHeight, None),
+            KeyBinding::new("cmd-o", Open, None),
             KeyBinding::new("cmd-e", ToggleEditor, None),
             KeyBinding::new("cmd-shift-e", OpenExternally, None),
             KeyBinding::new("cmd-s", Save, None),
@@ -1898,6 +2049,12 @@ fn main() {
         cx.on_action(|_: &NextLineHeight, cx| {
             change(cx, |s| s.line_height = *next(&LINE_HEIGHTS, &s.line_height))
         });
+        cx.on_action(|_: &Open, cx| cx.defer(choose_documents));
+        cx.on_action(|open: &OpenRecent, cx| {
+            let path = open.path.clone();
+            cx.defer(move |cx| open_path(path, cx));
+        });
+        cx.on_action(|_: &ClearRecent, cx| cx.defer(|cx| change_recent(cx, Recent::clear)));
         cx.on_action(|_: &ToggleEditor, cx| {
             with_active_reader(cx, |reader, window, cx| reader.toggle_editor(window, cx))
         });
@@ -1919,7 +2076,8 @@ fn main() {
         cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
         cx.on_action(|_: &About, cx| cx.defer(|cx| open_about(false, cx)));
         cx.on_action(|_: &CheckForUpdates, cx| cx.defer(|cx| open_about(true, cx)));
-        cx.set_menus(menus());
+        cx.set_global(load_recent());
+        cx.set_menus(menus(cx.global::<Recent>()));
         cx.on_action(|_: &CloseWindow, cx| {
             cx.defer(|cx| {
                 let Some(window) = cx.active_window() else {
