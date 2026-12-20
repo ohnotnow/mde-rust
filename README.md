@@ -106,7 +106,7 @@ Piped text is written to a temporary file under `$TMPDIR/mde-pipes`, which macOS
 
 Choose Check for Updates in the app menu, or run `mde self-update`. The app never checks by itself.
 
-An update is downloaded from this repository's releases, checked against the release's checksum and started once to make sure this Mac will run it, and only then swapped in for the current app. Quit and reopen the app to use the new version. `mde self-update --check` only reports: it exits with 0 if you are up to date, 1 if there is a newer release and 2 if it could not find out.
+An update is downloaded from this repository's releases, checked against the release's checksum and started once to make sure this Mac will run it, and only then swapped in for the current app. Quit and reopen the app to use the new version. `mde self-update` asks before it installs, and `-y` skips the question. `mde self-update --check` only reports: it exits with 0 if you are up to date, 1 if there is a newer release and 2 if it could not find out.
 
 A copy built from source does not update itself. It tells you which release is out, and you update it with `git pull` and `./build.sh`.
 
@@ -116,13 +116,11 @@ Cmd-, opens the settings window. It sets the text size, the font (any font insta
 
 Settings apply to every window and are kept in `~/Library/Application Support/mde-rust/settings.json`.
 
-Opening a file that is already open brings its window forward.
-
 ### Where windows open
 
 A new window opens where the last one was left, at the same size. With a document already open, the next one opens a little down and right of it. Only moving or resizing a window changes the remembered place: opening a second document does not.
 
-"New windows open" in the settings window changes this to the centre of the screen, or to the left or right half of the screen, which leaves the other half free for a terminal. With a half chosen, every new window starts on that half, wherever the last one was moved to.
+"New windows open" in the settings window changes this to the centre of the screen, or to the left or right half of the screen, which leaves the other half free for a terminal. With the centre chosen, a second document still opens a little down and right of the first. With a half chosen, every new window starts on that half, wherever the last one was moved to.
 
 The last position is kept in `window.json` beside the settings file. If the screen it was on is no longer attached, the window opens in the centre.
 
@@ -130,7 +128,7 @@ The last position is kept in `window.json` beside the settings file. If the scre
 
 Colours come from a theme. The app starts with its own pair, `uog light` and `uog dark`, and also has the themes that come with Zed built in: One, Ayu and Gruvbox, each in light and dark versions.
 
-Choose one theme for light mode and one for dark mode in the settings window, and the one that matches the system's light or dark setting is used. Both lists hold every theme and can be searched by typing, so choosing the same theme in both keeps it on whatever the system is set to.
+Choose one theme for light mode and one for dark mode in the settings window, and the one that matches the system's light or dark setting is used. Both lists hold every theme and can be searched by typing, so choosing the same theme in both keeps it on whatever the system is set to. GPUI Kit's own two, Default Light and Default Dark, are in the lists as well.
 
 To add more, use "Add a theme" in the settings window and choose a Zed theme file. It is converted and kept in a `themes` folder beside the settings file. Zed names colours after the parts of a code editor, so the page, text, links, tables and controls are matched to the nearest of them, and GPUI Kit works out the rest.
 
@@ -164,7 +162,7 @@ To choose the editor yourself, use "Choose an app" in the settings window.
 
 ## Contributing
 
-Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater, the Zed theme conversion and the list of recent documents.
+Fork or clone the repository, check that `./build.sh` gives you a working app, and open a pull request. Please run `cargo fmt` and `cargo test` first. The tests cover the updater, adding themes and the Zed theme conversion, finding text, and the list of recent documents.
 
 ## Licence
 
