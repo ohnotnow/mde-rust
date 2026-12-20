@@ -54,6 +54,19 @@ const LINE_HEIGHTS: [f32; 3] = [1.5, 1.8, 2.2];
 // What the settings window calls each of `LINE_HEIGHTS`, and the system font.
 const LINE_HEIGHT_NAMES: [&str; 3] = ["Normal", "Roomy", "Extra roomy"];
 const SYSTEM_FONT_NAME: &str = "System";
+const PLACEMENTS: [Placement; 4] = [
+    Placement::LastUsed,
+    Placement::Centre,
+    Placement::LeftHalf,
+    Placement::RightHalf,
+];
+// What the settings window calls each of `PLACEMENTS`, after "New windows open".
+const PLACEMENT_NAMES: [&str; 4] = [
+    "Where the last one was",
+    "In the centre of the screen",
+    "On the left half of the screen",
+    "On the right half of the screen",
+];
 // Editors looked for, in this order, when the settings name none. These are macOS bundle
 // identifiers, the names apps are registered under.
 const KNOWN_EDITORS: [&str; 9] = [
@@ -75,6 +88,19 @@ const BUNDLED_THEMES: &str = include_str!("../themes/uog.json");
 const BUNDLED_THEME_NAMES: [&str; 2] = ["uog light", "uog dark"];
 // How often an open document is checked for changes on disk.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
+// How long a window has to stay still before its place is saved: a drag reports every step.
+const FRAME_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Where a new document window opens.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+enum Placement {
+    #[default]
+    LastUsed,
+    Centre,
+    LeftHalf,
+    RightHalf,
+}
 
 /// Reading preferences, shared by every window and kept in a small JSON file.
 #[derive(Serialize, Deserialize)]
@@ -88,6 +114,7 @@ struct Settings {
     // The themes used when the system is in light and in dark appearance, by name.
     light_theme: String,
     dark_theme: String,
+    new_windows: Placement,
 }
 
 impl Default for Settings {
@@ -99,6 +126,7 @@ impl Default for Settings {
             external_editor: None,
             light_theme: BUNDLED_THEME_NAMES[0].into(),
             dark_theme: BUNDLED_THEME_NAMES[1].into(),
+            new_windows: Placement::default(),
         }
     }
 }
@@ -136,17 +164,120 @@ impl Settings {
     }
 
     fn save(&self) {
-        let Some(path) = Self::path() else {
-            return;
-        };
-        let text = serde_json::to_string_pretty(self).expect("settings are plain values");
-        let saved = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&path, text));
-        if let Err(error) = saved {
-            eprintln!("mde: could not save {}: {error}", path.display());
+        if let Some(path) = Self::path() {
+            write_json(&path, self);
         }
+    }
+}
+
+/// Writes `value` to `path` as JSON, making the folder first. A failure is only reported.
+fn write_json(path: &Path, value: &impl Serialize) {
+    let text = serde_json::to_string_pretty(value).expect("only plain values are saved");
+    let saved = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| std::fs::write(path, text));
+    if let Err(error) = saved {
+        eprintln!("mde: could not save {}: {error}", path.display());
+    }
+}
+
+/// A screen's identifier, one that is still the same after a restart.
+fn display_uuid(display: &dyn PlatformDisplay) -> Option<String> {
+    display.uuid().ok().map(|uuid| uuid.to_string())
+}
+
+/// Where a document window was last left. It is not a setting, so it has a file of its own
+/// beside the settings.
+#[derive(Serialize, Deserialize)]
+struct LastFrame {
+    // The window's place, measured from the top left of the screen it was on, and the size
+    // of its contents.
+    bounds: Bounds<Pixels>,
+    display: Option<String>,
+}
+
+impl LastFrame {
+    fn path() -> Option<PathBuf> {
+        Some(Settings::path()?.parent()?.join("window.json"))
+    }
+
+    fn load() -> Option<Self> {
+        let text = std::fs::read_to_string(Self::path()?).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Where `window` is now, unless it is full screen: that is not somewhere to open the
+    /// next one.
+    fn of(window: &Window, cx: &App) -> Option<Self> {
+        let WindowBounds::Windowed(bounds) = window.window_bounds() else {
+            return None;
+        };
+        Some(Self {
+            // The size without the title bar: that is the size a window is opened with.
+            bounds: Bounds::new(bounds.origin, window.viewport_size()),
+            display: window
+                .display(cx)
+                .and_then(|display| display_uuid(&*display)),
+        })
+    }
+
+    fn save(&self) {
+        if let Some(path) = Self::path() {
+            write_json(&path, self);
+        }
+    }
+
+    /// The frame and its screen, if that screen is still attached and the frame is on it.
+    fn placed(self, cx: &App) -> Option<(Bounds<Pixels>, DisplayId)> {
+        let display = match &self.display {
+            Some(uuid) => cx
+                .displays()
+                .into_iter()
+                .find(|display| display_uuid(&**display).as_ref() == Some(uuid))?,
+            None => cx.primary_display()?,
+        };
+        display
+            .bounds()
+            .intersects(&self.bounds)
+            .then(|| (self.bounds, display.id()))
+    }
+}
+
+/// Options for a document window, which opens where the settings say.
+fn document_window(cx: &mut App) -> WindowOptions {
+    let placed = match cx.global::<Settings>().new_windows {
+        // Left to gpui: centred, or a little down and right of the window in front.
+        Placement::Centre => None,
+        // The same when a document is already open, so the new window does not hide it.
+        Placement::LastUsed if !cx.global::<Readers>().0.is_empty() => None,
+        Placement::LastUsed => LastFrame::load().and_then(|frame| frame.placed(cx)),
+        half @ (Placement::LeftHalf | Placement::RightHalf) => {
+            // The screen the window in front is on, or the main one when there is none.
+            let display = cx
+                .active_window()
+                .and_then(|window| {
+                    window
+                        .update(cx, |_, window, cx| window.display(cx))
+                        .ok()
+                        .flatten()
+                })
+                .or_else(|| cx.primary_display());
+            display.map(|display| {
+                // The screen without the menu bar and the Dock.
+                let mut area = display.visible_bounds();
+                area.size.width = area.size.width * 0.5;
+                if half == Placement::RightHalf {
+                    area.origin.x += area.size.width;
+                }
+                (area, display.id())
+            })
+        }
+    };
+    WindowOptions {
+        window_bounds: placed.map(|(bounds, _)| WindowBounds::Windowed(bounds)),
+        display_id: placed.map(|(_, display)| display),
+        ..Default::default()
     }
 }
 
@@ -306,6 +437,8 @@ struct Reader {
     editing: Option<Editing>,
     // Holds the keyboard while the discard warning shows, so no key can reach the text.
     warning_focus: FocusHandle,
+    // Waiting to save where the window is. A newer one replaces it, which cancels it.
+    frame_save: Option<Task<()>>,
 }
 
 /// The find bar for one window's document.
@@ -387,6 +520,7 @@ impl Reader {
             extensions: MarkdownExtensions::default().frontmatter(),
             editing: None,
             warning_focus: cx.focus_handle(),
+            frame_save: None,
         }
     }
 
@@ -896,6 +1030,7 @@ struct SettingsView {
     line_height: Entity<Choices>,
     light_theme: Entity<Choices>,
     dark_theme: Entity<Choices>,
+    new_windows: Entity<Choices>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -932,6 +1067,7 @@ impl SettingsView {
         let line_height = list(spacings, window, cx);
         let light_theme = list(Vec::new(), window, cx);
         let dark_theme = list(Vec::new(), window, cx);
+        let new_windows = list(PLACEMENT_NAMES.map(String::from).to_vec(), window, cx);
 
         // Each list saves its setting when something is picked from it.
         let picked = |list: &Entity<Choices>,
@@ -985,6 +1121,16 @@ impl SettingsView {
                 window,
                 cx,
             ),
+            picked(
+                &new_windows,
+                |settings, name| {
+                    if let Some(index) = PLACEMENT_NAMES.iter().position(|n| *n == name) {
+                        settings.new_windows = PLACEMENTS[index];
+                    }
+                },
+                window,
+                cx,
+            ),
             // Keys such as Cmd-T change settings too, and a new theme file changes the lists.
             cx.observe_global_in::<Settings>(window, Self::show_settings),
             cx.observe_global_in::<ThemeRegistry>(window, Self::show_settings),
@@ -994,6 +1140,7 @@ impl SettingsView {
             line_height,
             light_theme,
             dark_theme,
+            new_windows,
             _subscriptions: subscriptions,
         };
         view.show_settings(window, cx);
@@ -1012,6 +1159,10 @@ impl SettingsView {
             .iter()
             .position(|height| *height == settings.line_height)
             .map(|index| LINE_HEIGHT_NAMES[index].to_string());
+        let placement = PLACEMENTS
+            .iter()
+            .position(|placement| *placement == settings.new_windows)
+            .map(|index| PLACEMENT_NAMES[index].to_string());
         let (light, dark) = (settings.light_theme.clone(), settings.dark_theme.clone());
         let (lights, darks) = (theme_names(false, cx), theme_names(true, cx));
 
@@ -1029,6 +1180,11 @@ impl SettingsView {
             list.set_items(SearchableVec::new(darks), window, cx);
             list.set_selected_value(&dark, window, cx);
         });
+        if let Some(placement) = placement {
+            self.new_windows.update(cx, |list, cx| {
+                list.set_selected_value(&placement, window, cx)
+            });
+        }
         // The window also shows settings outside the lists, so draw it again.
         cx.notify();
     }
@@ -1214,6 +1370,11 @@ impl Render for SettingsView {
                             add_theme,
                         )),
                 )
+                .child(group("Windows").child(row(
+                    "New windows open",
+                    None,
+                    list(&self.new_windows),
+                )))
                 .child(group("Editing").child(row(
                     "Open in another editor",
                     Some(format!("Shift-Cmd-E opens the file in {editor}")),
@@ -1500,7 +1661,7 @@ fn open_settings(cx: &mut App) {
             return;
         }
     }
-    gpui_kit::open_window(side_window(640., 680., cx), cx, |window, cx| {
+    gpui_kit::open_window(side_window(640., 760., cx), cx, |window, cx| {
         cx.global_mut::<SettingsWindow>().0 = Some(window.window_handle());
         cx.new(|cx| SettingsView::new(window, cx))
     })
@@ -1523,6 +1684,7 @@ struct Readers(Vec<Entity<Reader>>);
 impl Global for Readers {}
 
 fn new_window(cx: &mut App) -> Entity<Reader> {
+    let options = document_window(cx);
     let reader = cx.new(|cx| {
         // Watch the file for as long as the window lives.
         cx.spawn(async move |reader: WeakEntity<Reader>, cx| loop {
@@ -1543,7 +1705,7 @@ fn new_window(cx: &mut App) -> Entity<Reader> {
     });
     cx.global_mut::<Readers>().0.push(reader.clone());
     let content = reader.clone();
-    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         // Follow the system's light or dark appearance, now and whenever it changes.
         Theme::sync_system_appearance(Some(window), cx);
         window
@@ -1551,7 +1713,20 @@ fn new_window(cx: &mut App) -> Entity<Reader> {
                 Theme::sync_system_appearance(Some(window), cx);
             })
             .detach();
-        content.update(cx, |reader, _| reader.window = Some(window.window_handle()));
+        content.update(cx, |reader, cx| {
+            reader.window = Some(window.window_handle());
+            // Where the window is moved or resized to is where the next one opens.
+            cx.observe_window_bounds(window, |reader, window, cx| {
+                let Some(frame) = LastFrame::of(window, cx) else {
+                    return;
+                };
+                reader.frame_save = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(FRAME_SAVE_DELAY).await;
+                    frame.save();
+                }));
+            })
+            .detach();
+        });
         // The close button asks first when there are unsaved edits.
         let closing = content.clone();
         window.on_window_should_close(cx, move |window, cx| {

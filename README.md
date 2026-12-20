@@ -105,11 +105,19 @@ A copy built from source does not update itself. It tells you which release is o
 
 ### Settings
 
-Cmd-, opens the settings window. It sets the text size, the font (any font installed on the machine), the line spacing, the colours for light and dark mode, and the app that Shift-Cmd-E opens files in.
+Cmd-, opens the settings window. It sets the text size, the font (any font installed on the machine), the line spacing, the colours for light and dark mode, where new windows open, and the app that Shift-Cmd-E opens files in.
 
 Settings apply to every window and are kept in `~/Library/Application Support/mde-rust/settings.json`.
 
 Opening a file that is already open brings its window forward.
+
+### Where windows open
+
+A new window opens where the last one was left, at the same size. With a document already open, the next one opens a little down and right of it.
+
+"New windows open" in the settings window changes this to the centre of the screen, or to the left or right half of the screen, which leaves the other half free for a terminal. With a half chosen, every new window starts on that half, wherever the last one was moved to.
+
+The last position is kept in `window.json` beside the settings file. If the screen it was on is no longer attached, the window opens in the centre.
 
 ### Themes
 
