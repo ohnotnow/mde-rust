@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Added
+- build script now has an install and clean commands
+- MDE_VERSION environment variable controls the version in the apps Info.plist
+
 ## [0.3.0] - 2026-12-20
 ### Added
 - Open (Cmd-O) in the File menu, for one or more files.
