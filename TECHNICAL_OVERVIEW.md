@@ -1,6 +1,6 @@
 # Technical Overview
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 ## What This Is
 
@@ -64,6 +64,7 @@ Text piped to `mde` is written under `$TMPDIR/mde-pipes` by scripts/mde and is l
 ## Things That Are Easy to Trip Over
 
 - **Actions arrive mid-update.** An action reaches its handler while its window is being updated, when that window cannot be updated again. Handlers call `cx.defer`, or `with_active_reader` for the front document.
+- **The scroll keys only act while the keyboard is in the rendered document.** They are bound to the `Viewer` key context, a name set on the viewer in src/reader.rs, so Space and the arrows still go to the editor and the find box when the keyboard is there. `focus_viewer` puts the keyboard in the viewer when a window opens, when the editor closes and when the find bar closes. Anything new that takes the keyboard away from the viewer has to call it on the way back, or the scroll keys stop until the document is clicked.
 - **gpui opens a window with the size of its contents, not of its frame.** The saved frame uses `viewport_size()`. Left to itself gpui also cascades a new window from the frame of the one in front, which makes each one a title bar taller, so `cascaded` in src/placement.rs places a second document itself.
 - **There is no "finished moving" event.** Window bounds are reported at every step of a drag, so the frame is saved by a half-second timer that each new report replaces. Opening a window is not counted as moving it.
 - **`use gpui_kit::*` exports a `#[test]` macro.** A test module in a file with that import must not begin with `use super::*`: the build fails with "recursion limit reached while expanding `#[test]`". Name what the tests use.

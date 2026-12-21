@@ -37,6 +37,21 @@ const KNOWN_EDITORS: [&str; 9] = [
 // Find stops counting here: past this, more highlights only slow the window down.
 const MAX_MATCHES: usize = 1000;
 
+// The name the scroll keys are tied to. It is set on the rendered document, so those keys
+// only act while the keyboard is there, and are typed as usual in the editor and find box.
+pub(crate) const VIEWER_KEYS: &str = "Viewer";
+
+/// How far a scroll key moves the rendered document. Negative is towards the start.
+#[derive(Clone, Copy)]
+pub(crate) enum Scroll {
+    // Lines of body text.
+    Lines(f32),
+    // Windowfuls.
+    Pages(f32),
+    Start,
+    End,
+}
+
 // How often an open document is checked for changes on disk.
 pub(crate) const RELOAD_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -191,6 +206,31 @@ impl Reader {
         self.modified = Some(modified);
         self.show_source(cx);
         Ok(())
+    }
+
+    /// Gives the keyboard to the rendered document, where the scroll keys act.
+    pub(crate) fn focus_viewer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view.read(cx).focus_handle().clone().focus(window, cx);
+    }
+
+    /// Moves the rendered document for a scroll key.
+    pub(crate) fn scroll(&self, scroll: Scroll, cx: &mut Context<Self>) {
+        let settings = cx.global::<Settings>();
+        let line = px(settings.font_size * settings.line_height);
+        self.view.update(cx, |view, cx| {
+            let list = view.list_state();
+            match scroll {
+                Scroll::Lines(lines) => list.scroll_by(line * lines),
+                Scroll::Pages(pages) => {
+                    // Two lines stay in view, so the place reached is easy to find again.
+                    let page = (list.viewport_bounds().size.height - line * 2.).max(line);
+                    list.scroll_by(page * pages)
+                }
+                Scroll::Start => list.scroll_to(ListOffset::default()),
+                Scroll::End => list.scroll_to_end(),
+            }
+            cx.notify();
+        });
     }
 
     /// Hands the current text to the viewer.
@@ -397,10 +437,9 @@ impl Reader {
         if self.find.take().is_none() {
             return;
         }
-        self.view.update(cx, |view, cx| {
-            view.clear_range_highlights(cx);
-            view.focus_handle().clone().focus(window, cx);
-        });
+        self.view
+            .update(cx, |view, cx| view.clear_range_highlights(cx));
+        self.focus_viewer(window, cx);
         cx.notify();
     }
 
@@ -460,9 +499,10 @@ impl Reader {
     }
 
     /// Returns to the viewer, dropping any unsaved edits.
-    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.load_or_explain(cx);
+        self.focus_viewer(window, cx);
         cx.notify();
     }
 
@@ -477,7 +517,7 @@ impl Reader {
             self.warning_focus.focus(window, cx);
             cx.notify();
         } else {
-            self.stop_editing(cx);
+            self.stop_editing(window, cx);
         }
     }
 
@@ -574,7 +614,7 @@ impl Reader {
                     return;
                 }
                 if event.keystroke.key == "escape" {
-                    reader.stop_editing(cx);
+                    reader.stop_editing(window, cx);
                 } else {
                     reader.keep_editing(window, cx);
                 }
@@ -652,7 +692,7 @@ impl Render for Reader {
             .map(|find| self.find_bar(find, font_size, cx));
         window_content
             .child(
-                page.child(
+                page.key_context(VIEWER_KEYS).child(
                     TextView::new(&self.view)
                         .markdown_extensions(self.extensions.clone())
                         .image_source(move |uri| image_source(base.as_ref(), uri.as_ref()))

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-21
+### Added
+- The arrow keys now scroll the document. Yes, in a document viewer. We are as surprised as you are that they didn't before.
+- While we were in there: Page Up and Page Down, Space and Shift-Space, and Cmd-Up, Cmd-Down, Home and End for the start and end of the document.
+
 ## [0.3.2] - 2026-12-21
 ### Fixed
 - Forgot to update the changelog...
@@ -40,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0] - 2026-12-19
 
-[Unreleased]: https://github.com/ohnotnow/mde-rust/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/ohnotnow/mde-rust/compare/0.3.3...HEAD
+[0.3.3]: https://github.com/ohnotnow/mde-rust/compare/0.3.2...0.3.3
+[0.3.2]: https://github.com/ohnotnow/mde-rust/compare/0.3.1...0.3.2
+[0.3.1]: https://github.com/ohnotnow/mde-rust/compare/0.3.0...0.3.1
 [0.3.0]: https://github.com/ohnotnow/mde-rust/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/ohnotnow/mde-rust/compare/0.1.1...0.2.0
 [0.1.1]: https://github.com/ohnotnow/mde-rust/compare/0.1.0...0.1.1

@@ -16,7 +16,7 @@ mod zed_theme;
 
 use about::{open_about, AboutWindow};
 use placement::{document_window, LastFrame, FRAME_SAVE_DELAY};
-use reader::{Reader, RELOAD_INTERVAL};
+use reader::{Reader, Scroll, RELOAD_INTERVAL, VIEWER_KEYS};
 use recent::Recent;
 use settings::{
     change, write_json, Settings, DEFAULT_FONT_SIZE, FONTS, LINE_HEIGHTS, MAX_FONT_SIZE,
@@ -41,6 +41,12 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
+        ScrollUp,
+        ScrollDown,
+        ScrollPageUp,
+        ScrollPageDown,
+        ScrollToStart,
+        ScrollToEnd,
         OpenSettings,
         About,
         CheckForUpdates,
@@ -217,6 +223,8 @@ fn new_window(cx: &mut App) -> Entity<Reader> {
             })
             .detach();
         });
+        // The scroll keys work from the start, without a click on the document first.
+        content.update(cx, |reader, cx| reader.focus_viewer(window, cx));
         // The close button asks first when there are unsaved edits.
         let closing = content.clone();
         window.on_window_should_close(cx, move |window, cx| {
@@ -283,6 +291,13 @@ fn choose_documents(cx: &mut App) {
         Err(error) => eprintln!("mde: could not show the file chooser: {error}"),
     })
     .detach();
+}
+
+/// Has `A` scroll the front document.
+fn scroll_on<A: Action>(cx: &mut App, scroll: Scroll) {
+    cx.on_action(move |_: &A, cx| {
+        with_active_reader(cx, move |reader, _, cx| reader.scroll(scroll, cx))
+    });
 }
 
 /// Runs `f` on the front window's reader once the current update has finished. An action
@@ -393,6 +408,16 @@ fn main() {
             KeyBinding::new("cmd-f", Find, None),
             KeyBinding::new("cmd-g", FindNext, None),
             KeyBinding::new("cmd-shift-g", FindPrevious, None),
+            KeyBinding::new("up", ScrollUp, Some(VIEWER_KEYS)),
+            KeyBinding::new("down", ScrollDown, Some(VIEWER_KEYS)),
+            KeyBinding::new("pageup", ScrollPageUp, Some(VIEWER_KEYS)),
+            KeyBinding::new("shift-space", ScrollPageUp, Some(VIEWER_KEYS)),
+            KeyBinding::new("pagedown", ScrollPageDown, Some(VIEWER_KEYS)),
+            KeyBinding::new("space", ScrollPageDown, Some(VIEWER_KEYS)),
+            KeyBinding::new("cmd-up", ScrollToStart, Some(VIEWER_KEYS)),
+            KeyBinding::new("home", ScrollToStart, Some(VIEWER_KEYS)),
+            KeyBinding::new("cmd-down", ScrollToEnd, Some(VIEWER_KEYS)),
+            KeyBinding::new("end", ScrollToEnd, Some(VIEWER_KEYS)),
             KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-q", Quit, None),
@@ -431,6 +456,12 @@ fn main() {
         cx.on_action(|_: &FindPrevious, cx| {
             with_active_reader(cx, |reader, _, cx| reader.step_find(false, cx))
         });
+        scroll_on::<ScrollUp>(cx, Scroll::Lines(-3.));
+        scroll_on::<ScrollDown>(cx, Scroll::Lines(3.));
+        scroll_on::<ScrollPageUp>(cx, Scroll::Pages(-1.));
+        scroll_on::<ScrollPageDown>(cx, Scroll::Pages(1.));
+        scroll_on::<ScrollToStart>(cx, Scroll::Start);
+        scroll_on::<ScrollToEnd>(cx, Scroll::End);
         cx.on_action(|_: &Save, cx| {
             with_active_reader(cx, |reader, window, cx| reader.save(window, cx))
         });
