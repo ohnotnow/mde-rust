@@ -34,7 +34,7 @@ themes/zed/            Zed's One, Ayu and Gruvbox themes with their licences, un
 bundle/Info.plist      the app's identity and the file types it opens
 scripts/mde            the command-line helper, shipped inside the app
 scripts/release-notes.sh   prints one release's section of CHANGELOG.md, for the release workflow
-build.sh               builds and ad-hoc signs build/MDERust.app
+build.sh               builds and ad-hoc signs build/MDERust.app; can also install it or remove build/
 .github/workflows/release.yml   builds, tests and publishes a release when a tag is pushed
 ```
 
@@ -71,6 +71,7 @@ Text piped to `mde` is written under `$TMPDIR/mde-pipes` by scripts/mde and is l
 - **Opening a document must not touch the network.** `image_source` in src/reader.rs only loads images from disk.
 - **Files beside main.rs cannot see each other's private items.** Anything shared is marked `pub(crate)`. Items in src/main.rs are visible to all of them as `crate::Name`.
 - **Zed's built-in themes are not files on disk.** They are compiled into Zed, which is why copies live in themes/zed.
+- **A copy of the app in build/ shows up in Finder's Open With.** macOS lists every copy it has seen, so the menu offers a second MDERust, labelled 0.1.0 unless it was built with `MDE_VERSION` set. `./build.sh clean` removes the copy and has macOS forget it.
 
 ## Testing
 
@@ -81,12 +82,14 @@ Text piped to `mde` is written under `$TMPDIR/mde-pipes` by scripts/mde and is l
 
 ## Releasing
 
-Pushing a tag such as `1.2.3` runs .github/workflows/release.yml. It takes that release's section out of CHANGELOG.md with scripts/release-notes.sh and stops if there is none. Then it stamps the tag into bundle/Info.plist, runs the tests, builds with `MDE_VERSION` set to the tag, zips the app and publishes it with a `SHA256SUMS` file and the changelog section as its notes. `mde self-update` prints those notes before it installs. The app compares its own version with the latest release to offer an update, and checks a download against that checksum. A build without `MDE_VERSION` calls itself `dev` and does not update itself.
+Pushing a tag such as `1.2.3` runs .github/workflows/release.yml. It takes that release's section out of CHANGELOG.md with scripts/release-notes.sh and stops if there is none. Then it runs the tests and builds with `MDE_VERSION` set to the tag, which build.sh compiles into the program and writes into the app's Info.plist. It zips the app and publishes it with a `SHA256SUMS` file and the changelog section as its notes. `mde self-update` prints those notes before it installs. The app compares its own version with the latest release to offer an update, and checks a download against that checksum. A build without `MDE_VERSION` calls itself `dev` and does not update itself.
 
 ## Local Development
 
 ```sh
 ./build.sh && open build/MDERust.app     # the whole app
+./build.sh install                       # build, then move the app into ~/Applications
+./build.sh clean                         # remove build/
 cargo run --release -- path/to/file.md   # without building the app
 cargo fmt && cargo clippy && cargo test
 MDE_APP="$PWD/build/MDERust.app" scripts/mde notes.md   # the command-line helper against a local build

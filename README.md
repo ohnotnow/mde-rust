@@ -48,6 +48,10 @@ cd mde-rust
 open build/MDERust.app
 ```
 
+`./build.sh install` builds the app and moves it into `~/Applications`. A copy already there goes to the Bin. `./build.sh clean` removes the `build` folder.
+
+To tell your own build apart from a release, give it a name: `MDE_VERSION=mine ./build.sh`. Finder's Open With and `mde version` then show that name. Use a name that is not three numbers like `1.2.3`, because the app takes a build with a version like that for a release and offers to replace it with the next one.
+
 Once the app has been opened, "MDE Rust" appears under Open With for Markdown files in Finder. It does not make itself the default.
 
 To run it without building the app:

@@ -36,13 +36,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: bash scripts/release-notes.sh "$TAG" > RELEASE_NOTES.md
 
-      - name: Put the tag into the app as its version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $TAG" bundle/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" bundle/Info.plist
+      - name: Put the run number into the app as its build number
+        run: /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" bundle/Info.plist
 
       - name: Fetch dependencies exactly as locked
         run: cargo fetch --locked
@@ -53,6 +48,7 @@ jobs:
       - name: Build the app
         env:
           # The app reports this as its version, and compares it with later releases.
+          # build.sh also writes it into the app's Info.plist, for Finder.
           MDE_VERSION: ${{ github.ref_name }}
         run: ./build.sh
 
