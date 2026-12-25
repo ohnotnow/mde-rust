@@ -1,0 +1,6 @@
+# Ignore crate releases published less than a week ago when choosing versions. A
+# poisoned release is usually found and pulled within days. Builds use Cargo.lock
+# as it is; this only matters when crates are added or updated. Needs Rust 1.100
+# or later; older versions ignore it.
+[registry]
+global-min-publish-age = "7 days"
